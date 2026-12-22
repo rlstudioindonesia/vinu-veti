@@ -46,6 +46,13 @@ const DARK_LEVEL = 70;
 const BRIGHTNESS_EVERY_MS = 400;
 // In the dark, ZXing helps the native detector at most this often (it runs on the main thread)
 const DARK_ASSIST_EVERY_MS = 250;
+// Some phones have a BarcodeDetector that never finds anything and gives no error either (its Google Play
+// services part is missing or not downloaded yet). Until it has read its first QR, ZXing looks as well
+// this often, and after reading this many QRs that the detector missed it takes over completely.
+const UNPROVEN_ASSIST_EVERY_MS = 400;
+const NATIVE_MISSES_MAX = 2;
+// A detector that does not even answer within this time is given up as well
+const NATIVE_TIMEOUT_MS = 3000;
 
 
 /**
@@ -124,6 +131,8 @@ export class BarcodeScannerService {
   private probe: HTMLCanvasElement | null = null;
   private brightnessAt = 0;
   private darkAssistAt = 0;
+  private nativeProven = false;
+  private nativeMisses = 0;
   /** Average brightness of the camera picture (0-255). */
   public brightness = 255;
   // Camera frames shown on screen (requestVideoFrameCallback): the AR view draws once per frame
@@ -365,9 +374,17 @@ export class BarcodeScannerService {
     const detector = await this.getNativeDetector();
     if (detector) {
       try {
-        const codes = await detector.detect(videoElement);
+        let timer = 0;
+        const codes = await Promise.race([
+          detector.detect(videoElement),
+          new Promise<never>((_, reject) => {
+            timer = window.setTimeout(() => reject(new Error('BarcodeDetector does not answer')), NATIVE_TIMEOUT_MS);
+          }),
+        ]).finally(() => window.clearTimeout(timer));
         if (codes.length > 0) {
           const b = codes[0];
+          this.nativeProven = true;
+          this.nativeMisses = 0;
           this.lastMethod = 'Android';
           return {
             text: b.rawValue,
@@ -387,12 +404,14 @@ export class BarcodeScannerService {
         }
         // In a dark room the native detector often sees nothing: now and then ZXing gets a
         // contrast-enhanced copy of the frame below
-        if (!dark || capturedAt - this.darkAssistAt < DARK_ASSIST_EVERY_MS) return null;
+        const assistEvery = !this.nativeProven ? UNPROVEN_ASSIST_EVERY_MS : dark ? DARK_ASSIST_EVERY_MS : Infinity;
+        if (capturedAt - this.darkAssistAt < assistEvery) return null;
         this.darkAssistAt = capturedAt;
         assisting = true;
       } catch {
         // Detector failed on this device, permanently fall back to ZXing
         this.nativeDetector = null;
+        this.ensureDecodeWorker();
       }
     }
 
@@ -428,6 +447,10 @@ export class BarcodeScannerService {
         this.fullResNext = !IOS && !this.fullResNext && scale < 1;
       }
       return null; // No QR in this frame
+    }
+    if (assisting && !this.nativeProven && ++this.nativeMisses >= NATIVE_MISSES_MAX) {
+      this.nativeDetector = null;
+      this.ensureDecodeWorker();
     }
     const corners = result.corners
       ? result.corners.map((p) => ({ x: src.x + p.x / scale, y: src.y + p.y / scale }))
