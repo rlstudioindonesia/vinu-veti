@@ -1,10 +1,10 @@
 /**
- * Test build only (GitHub Actions, job "check"): puts a fake camera into the copied iPhone app, because the
- * simulator has none. The camera "sees" a sticker (QR), then a book page picture, both moving a little,
+ * Test build only (GitHub Actions, ios.yml and android.yml): puts a fake camera into the copied app, because
+ * the simulator / emulator has none that sees a book. The camera "sees" a sticker (QR), then a book page picture, both moving a little,
  * and the script taps through the app like a child would. A voice that starts means that the sticker was read AND
  * its 3D model was shown (App.tsx plays it only then). Results are printed as "[VVTEST] …".
  *
- * Usage, after `npm run build:ios`: node scripts/ios-camera-test.mjs [folder with index.html]
+ * Usage, after the app was built (default folder: iPhone): node scripts/ios-camera-test.mjs [folder with index.html]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -110,7 +110,7 @@ function runner(scenes) {
         await wait(2500);
         on = false;
         if (t) ok++;
-        log(`${t ? 'OK' : 'GAGAL'} ${scene.name}: ${t ? `karakter + suara muncul setelah ${((t - start) / 1000).toFixed(1)} detik` : 'tidak muncul dalam 40 detik'}, ${(frames / 2.5).toFixed(0)} fps`);
+        log(`${t ? 'OK' : 'GAGAL'} ${scene.name}: ${t ? `karakter + suara muncul setelah ${((t - start) / 1000).toFixed(1)} detik` : 'tidak muncul dalam 40 detik'}, ${(frames / 2.5).toFixed(0)} fps, karakter digambar ${window.__vvAR?.draw ?? '-'} kali/detik`);
         log(`SHOT ${scene.name.replace(/\W+/g, '-')}`);
         await wait(4000);
         current = null;

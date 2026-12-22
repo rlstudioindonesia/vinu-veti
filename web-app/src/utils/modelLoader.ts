@@ -50,6 +50,12 @@ const AR_MAX_TEXTURE = isMemoryConstrained() ? 1024 : 2048;
 // the colour maps the difference is not visible on a phone, and a typical scene (2 × colour + normal
 // + roughness at 2048) needs ~78 MB of GPU memory instead of ~128 MB.
 const AR_MAX_DATA_TEXTURE = AR_MAX_TEXTURE / 2;
+// iPhone/iPad (memory limit of the web view, see isMemoryConstrained): a light scene with few pictures
+// still gets its colours at full sharpness (a 2048 texture takes ~21 MB instead of ~5 MB)
+const SHARP_MAX_TRIANGLES = 400_000;
+const SHARP_MAX_COLOR_IMAGES = 3;
+// Surfaces seen at a slant (floors, maps, book pages) stay sharp instead of smearing
+const COLOR_ANISOTROPY = LOW_END ? 2 : 4;
 // Material slots that hold colours; every other texture slot holds data
 const COLOR_SLOTS = new Set(['map', 'emissiveMap', 'sheenColorMap', 'specularColorMap']);
 
@@ -88,9 +94,11 @@ async function lightenForDevice(scene: THREE.Object3D): Promise<void> {
   const textures = new Set<THREE.Texture>();
   const colorTextures = new Set<THREE.Texture>();
   const replaced = new Map<THREE.Material, THREE.Material>();
+  let triangles = 0;
   scene.traverse((o) => {
     const mesh = o as THREE.Mesh;
     if (!mesh.material) return;
+    triangles += (mesh.geometry?.index?.count ?? mesh.geometry?.attributes.position?.count ?? 0) / 3;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
     const next = mats.map((m) => {
       const phys = m as THREE.MeshPhysicalMaterial;
@@ -119,10 +127,14 @@ async function lightenForDevice(scene: THREE.Object3D): Promise<void> {
   textures.forEach((tex) => {
     if (tex.image) byImage.set(tex.image, [...(byImage.get(tex.image) ?? []), tex]);
   });
+  colorTextures.forEach((t) => (t.anisotropy = COLOR_ANISOTROPY));
+  const colorImages = new Set([...colorTextures].map((t) => t.image)).size;
+  const sharp = !LOW_END && triangles <= SHARP_MAX_TRIANGLES && colorImages <= SHARP_MAX_COLOR_IMAGES;
+  const colorSide = sharp ? 2048 : AR_MAX_TEXTURE;
   await Promise.all(
     [...byImage].map(async ([image, users]) => {
       try {
-        const maxSide = users.some((t) => colorTextures.has(t)) ? AR_MAX_TEXTURE : AR_MAX_DATA_TEXTURE;
+        const maxSide = users.some((t) => colorTextures.has(t)) ? colorSide : AR_MAX_DATA_TEXTURE;
         const small = await downscaleImage(image, maxSide);
         if (!small) return;
         for (const tex of users) {

@@ -104,9 +104,8 @@ interface Outgoing {
 // Render resolution adapts to how fast the phone draws the current character: detailed models
 // lower it a little (sharpness barely changes on a phone screen) instead of stuttering.
 const LOW_END = isLowEndDevice();
-// iPhone/iPad: a 3× screen at ratio 2 makes a canvas Safari's memory limit does not leave room for
 const MEMORY_TIGHT = isMemoryConstrained();
-const MAX_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, MEMORY_TIGHT ? 1.5 : 2);
+const MAX_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, LOW_END ? 1.5 : 2);
 const MIN_PIXEL_RATIO = Math.min(MAX_PIXEL_RATIO, LOW_END ? 0.75 : 1);
 const SLOW_FRAME_S = 1 / 40;
 const FAST_FRAME_S = 1 / 55;

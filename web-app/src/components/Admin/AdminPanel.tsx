@@ -188,9 +188,9 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   });
   // Optional: fewer triangles for the static surroundings of big scenes (characters stay untouched)
-  const [lightenScenery, setLightenScenery] = useState<boolean>(() => {
+  const [simplifyShapes, setSimplifyShapes] = useState<boolean>(() => {
     try {
-      return localStorage.getItem('vv_lighten_scenery') === 'on';
+      return localStorage.getItem('vv_simplify_shapes') !== 'off';
     } catch {
       return false;
     }
@@ -422,8 +422,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setCompressing('Mengompres model…');
     try {
       const { compressGlb } = await import('../../utils/glbCompress');
-      const res = await compressGlb(f.data, (msg) => setCompressing(msg), { simplifyScenery: lightenScenery });
-      if (res.after < res.before) {
+      const res = await compressGlb(f.data, (msg) => setCompressing(msg), { simplify: simplifyShapes });
+      if (res.data !== f.data) {
         const kept = res.textures.filter((t) => t.to === 'unchanged').length;
         showNotice(
           `Model dikompres: ${(res.before / 1048576).toFixed(1)} MB → ${(res.after / 1048576).toFixed(1)} MB, kualitas terjaga` +
@@ -1148,19 +1148,19 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                   <label className="flex items-center gap-2 text-[10px] text-slate-300 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={lightenScenery}
+                      checked={simplifyShapes}
                       onChange={(e) => {
-                        setLightenScenery(e.target.checked);
+                        setSimplifyShapes(e.target.checked);
                         try {
-                          localStorage.setItem('vv_lighten_scenery', e.target.checked ? 'on' : 'off');
+                          localStorage.setItem('vv_simplify_shapes', e.target.checked ? 'on' : 'off');
                         } catch {
                           // ignore
                         }
                       }}
                       className="accent-emerald-500 rounded"
                     />
-                    Ringankan lingkungan diorama besar (±25% segitiga lebih sedikit; karakter tetap utuh, detail kecil
-                    lingkungan bisa sedikit lebih halus dari dekat)
+                    Ringankan bentuk model yang sangat detail (disarankan: jauh lebih lancar di HP, dan di
+                    layar terlihat hampir sama)
                   </label>
                 )}
                 {compressing && (

@@ -15,18 +15,18 @@
  *   are merged into one mesh, and objects repeated many times (leaves, buttons…) are drawn as GPU
  *   instances. Animated, skinned and morphing parts are left untouched, so animations stay the same.
  *
- * - Optional (`simplifyScenery`), for very detailed scenes (more than SIMPLIFY_ABOVE triangles, e.g.
- *   the book's dioramas of 200k-400k): the static surroundings (ground, stalls, houses…) are simplified to at most half the triangles,
- *   never moving the surface by more than 0.1 % of its size. The characters (skinned or morphing
- *   parts) keep every triangle: children look at them from close by, where fine folds would soften.
- *   Off by default: from very close, small objects of the surroundings can look slightly smoother.
+ * - Optional (`simplify`), for models with more than SIMPLIFY_TARGET triangles (the book's scenes had up to 3.3
+ *   million; a phone screen has fewer pixels than that): triangles are removed only where the surface
+ *   moves by less than about a pixel in the AR view. The normals and texture coordinates count
+ *   as well, so folds, faces and drawings keep their shape; vertices that a morph moves are all kept.
  *
  * The AR viewer already decodes WebP textures and Meshopt geometry, also offline.
  */
-import { Document, Primitive, Texture, WebIO } from '@gltf-transform/core';
-import { ALL_EXTENSIONS, EXTTextureWebP } from '@gltf-transform/extensions';
-import { dedup, getTextureColorSpace, instance, join, listTextureSlots, meshopt, prune, resample, simplifyPrimitive, weld } from '@gltf-transform/functions';
-import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier } from 'meshoptimizer';
+import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
+import { Document, Node, Primitive, Texture, WebIO } from '@gltf-transform/core';
+import { ALL_EXTENSIONS, EXTTextureWebP, type InstancedMesh } from '@gltf-transform/extensions';
+import { compactPrimitive, dedup, dequantize, getTextureColorSpace, instance, join, listTextureSlots, meshopt, prune, resample, weld } from '@gltf-transform/functions';
+import { MeshoptDecoder, MeshoptEncoder, MeshoptSimplifier, type SimplifierFlags } from 'meshoptimizer';
 
 const MAX_TEXTURE = 2048;
 // Minimum PSNR (dB) against the source pixels. ≥ 40 dB is visually indistinguishable for colour
@@ -45,11 +45,26 @@ const MIN_SAVING = 0.85;
 // the keyframes and visibly changed poses (a head turned the other way); 1e-6 renders identically
 // (~67 dB) and still removes 40-80 % of the animation data.
 const RESAMPLE_TOLERANCE = 1e-6;
-// Simplification: only above this many triangles, to at most this share, within this error (relative
-// to each mesh's size)
-const SIMPLIFY_ABOVE = 120000;
-const SIMPLIFY_RATIO = 0.5;
-const SIMPLIFY_ERROR = 0.001;
+// Simplification: only above this many triangles, and no further than needed to come below it. The
+// allowed error is relative to the size of each mesh and grows step by step: a scene is about 700 px
+// wide in the AR view, so 0.001 of a character is well below a pixel and the last step (only reached by
+// scenes with many separate figures, each a small part of the picture) about one.
+const SIMPLIFY_TARGET = 250000;
+const SIMPLIFY_ERRORS = [0.0005, 0.001, 0.0015, 0.0022, 0.003];
+// Large rigid things (a building) show their edges and roof tiles: never beyond this
+const SIMPLIFY_ERROR_LARGE = 0.0015;
+// Things this many times smaller than the scene (a market stall in a town) cover few pixels: their error
+// may be larger by that factor, up to the limit.
+const SMALL_FROM = 5;
+const SMALL_MAX = 30;
+// Only the tiniest (flower pots) are also merged across texture seams (Meshopt's "Permissive"): on
+// anything bigger (hair, tickets, the roof of a stall) that left visible specks.
+const MERGE_SEAMS_FROM = 15;
+// Small parts are cheap to draw: kept as they are
+const SIMPLIFY_MIN_TRIANGLES = 1500;
+// How much a change of the surface direction / the texture position counts next to a move of the surface
+const NORMAL_WEIGHT = 0.15;
+const UV_WEIGHT = 1;
 
 export interface TextureReport {
   name: string;
@@ -69,16 +84,120 @@ export interface CompressResult {
   trianglesAfter: number;
 }
 
-/** Characters and other animated surfaces: never simplified. */
-function isAnimatedSurface(prim: Primitive): boolean {
-  return !!prim.getAttribute('JOINTS_0') || prim.listTargets().length > 0;
+/**
+ * A detailed object used in several places (palm trees, market stalls): merging would write every copy into
+ * the file and into the phone's memory, which costs more than the few draw calls it saves.
+ */
+function isRepeatedDetail(node: Node): boolean {
+  const mesh = node.getMesh();
+  if (!mesh || mesh.listParents().filter((p) => p instanceof Node).length < 2) return false;
+  return mesh.listPrimitives().some((p) => (p.getIndices()?.getCount() ?? 0) / 3 > SIMPLIFY_MIN_TRIANGLES);
 }
 
-function countTriangles(doc: Document, filter: (p: Primitive) => boolean = () => true): number {
+/** Every place where a node draws its mesh: one, or one per copy when the node repeats it (GPU instancing). */
+function instancePlaces(node: Node): Matrix4[] {
+  const world = new Matrix4().fromArray(node.getWorldMatrix());
+  const copies = node.getExtension<InstancedMesh>('EXT_mesh_gpu_instancing');
+  const count = copies?.listAttributes()[0]?.getCount() ?? 0;
+  if (!copies || count === 0) return [world];
+  const [t, r, s] = ['TRANSLATION', 'ROTATION', 'SCALE'].map((k) => copies.getAttribute(k));
+  return Array.from({ length: count }, (_, i) =>
+    new Matrix4()
+      .compose(
+        new Vector3().fromArray(t?.getElement(i, []) ?? [0, 0, 0]),
+        new Quaternion().fromArray(r?.getElement(i, []) ?? [0, 0, 0, 1]),
+        new Vector3().fromArray(s?.getElement(i, []) ?? [1, 1, 1])
+      )
+      .premultiply(world)
+  );
+}
+
+/**
+ * How many times larger the scene is than each rigid mesh, at the largest place it is used. Characters
+ * move with their skeleton and some things grow in the animation: their size cannot be read from the
+ * file like this, so they are not in the result (normal limit).
+ */
+function measureSmallness(doc: Document): Map<Primitive, number> {
+  const root = doc.getRoot();
+  const growing = new Set<Node>();
+  root.listAnimations().forEach((a) =>
+    a.listChannels().forEach((c) => {
+      if (c.getTargetPath() === 'scale') c.getTargetNode()?.traverse((n) => growing.add(n));
+    })
+  );
+  const sizes = new Map<Primitive, number>();
+  const unknown = new Set<Primitive>();
+  const all = new Box3();
+  const extent = (b: Box3) => Math.max(...b.getSize(new Vector3()).toArray());
+  for (const node of root.listNodes()) {
+    const prims = node.getMesh()?.listPrimitives() ?? [];
+    if (node.getSkin() || growing.has(node)) {
+      prims.forEach((p) => unknown.add(p));
+      continue;
+    }
+    const places = instancePlaces(node);
+    for (const prim of prims) {
+      const position = prim.getAttribute('POSITION');
+      if (!position) continue;
+      const box = new Box3(new Vector3().fromArray(position.getMin([])), new Vector3().fromArray(position.getMax([])));
+      for (const place of places) {
+        const placed = box.clone().applyMatrix4(place);
+        all.union(placed);
+        sizes.set(prim, Math.max(sizes.get(prim) ?? 0, extent(placed)));
+      }
+    }
+  }
+  const total = extent(all);
+  const out = new Map<Primitive, number>();
+  sizes.forEach((size, prim) => {
+    if (size > 0 && !unknown.has(prim)) out.set(prim, Math.max(1, total / size));
+  });
+  return out;
+}
+
+/** Prepares a mesh; the result gives its triangles without those that make no visible difference (see SIMPLIFY_ERRORS). */
+function simplifier(prim: Primitive, smallness: number | undefined): ((error: number) => Uint32Array) | null {
+  const position = prim.getAttribute('POSITION');
+  const indices = prim.getIndices();
+  if (prim.getMode() !== 4 || !position || !indices) return null; // 4 = triangles
+  if (indices.getCount() / 3 < SIMPLIFY_MIN_TRIANGLES) return null;
+  const n = position.getCount();
+  const points = new Float32Array(n * 3);
+  const el: number[] = [];
+  for (let i = 0; i < n; i++) {
+    position.getElement(i, el);
+    points.set([el[0], el[1], el[2]], i * 3);
+  }
+  // Normal (3) + first texture coordinate (2) of every vertex
+  const normal = prim.getAttribute('NORMAL');
+  const uv = prim.getAttribute('TEXCOORD_0');
+  const extra = new Float32Array(n * 5);
+  for (let i = 0; i < n; i++) {
+    if (normal) extra.set(normal.getElement(i, el).slice(0, 3), i * 5);
+    if (uv) extra.set(uv.getElement(i, el).slice(0, 2), i * 5 + 3);
+  }
+  // Parts that change shape (mouth, eyes) keep every vertex that moves
+  const locked = new Uint8Array(n);
+  for (const target of prim.listTargets()) {
+    const move = target.getAttribute('POSITION');
+    if (!move) continue;
+    for (let i = 0; i < n; i++) if (move.getElement(i, el).some((v) => Math.abs(v) > 1e-9)) locked[i] = 1;
+  }
+  const weights = [NORMAL_WEIGHT, NORMAL_WEIGHT, NORMAL_WEIGHT, UV_WEIGHT, UV_WEIGHT];
+  const all = new Uint32Array(indices.getArray()!);
+  const small = smallness !== undefined && smallness >= SMALL_FROM;
+  const flags: SimplifierFlags[] = small && smallness >= MERGE_SEAMS_FROM ? ['Permissive'] : [];
+  // A character (no known size) or a small thing may go further than a large one
+  const allowed = (error: number) =>
+    small ? error * Math.min(SMALL_MAX, smallness) : smallness !== undefined ? Math.min(error, SIMPLIFY_ERROR_LARGE) : error;
+  return (error) => MeshoptSimplifier.simplifyWithAttributes(all, points, 3, extra, 5, weights, locked, 0, allowed(error), flags)[0];
+}
+
+function countTriangles(doc: Document): number {
   let n = 0;
   for (const mesh of doc.getRoot().listMeshes())
     for (const prim of mesh.listPrimitives()) {
-      if (prim.getMode() !== 4 || !filter(prim)) continue; // TRIANGLES
+      if (prim.getMode() !== 4) continue; // TRIANGLES
       const idx = prim.getIndices();
       n += (idx ? idx.getCount() : prim.getAttribute('POSITION')?.getCount() ?? 0) / 3;
     }
@@ -202,11 +321,36 @@ async function compressTextures(doc: Document, onStep?: (msg: string) => void): 
   return reports;
 }
 
+const DRACO = 'KHR_draco_mesh_compression';
+
+/** Models exported with Draco geometry: read with the decoder the AR view already ships with. */
+function usesDraco(input: ArrayBuffer): boolean {
+  const jsonLength = new DataView(input).getUint32(12, true);
+  return new TextDecoder().decode(new Uint8Array(input, 20, jsonLength)).includes(DRACO);
+}
+
+type DracoFactory = (options: { wasmBinary: ArrayBuffer }) => Promise<unknown>;
+
+async function dracoDecoder(): Promise<unknown> {
+  const w = window as unknown as { DracoDecoderModule?: DracoFactory };
+  const base = new URL('./draco/', window.location.href).href;
+  if (!w.DracoDecoderModule)
+    await new Promise<void>((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = `${base}draco_wasm_wrapper.js`;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error('Draco decoder not available'));
+      document.head.appendChild(script);
+    });
+  const wasmBinary = await (await fetch(`${base}draco_decoder.wasm`)).arrayBuffer();
+  return w.DracoDecoderModule!({ wasmBinary });
+}
+
 /** Compresses a .glb. Returns the original data when compression would not make it smaller. */
 export async function compressGlb(
   input: ArrayBuffer,
   onStep?: (msg: string) => void,
-  options: { simplifyScenery?: boolean } = {}
+  options: { simplify?: boolean } = {}
 ): Promise<CompressResult> {
   await MeshoptEncoder.ready;
   await MeshoptDecoder.ready;
@@ -215,20 +359,39 @@ export async function compressGlb(
     .registerExtensions(ALL_EXTENSIONS)
     .registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
 
+  if (usesDraco(input)) io.registerDependencies({ 'draco3d.decoder': await dracoDecoder() });
+
   onStep?.('Membaca model…');
   const doc = await io.readBinary(new Uint8Array(input));
+  // Read, but written with Meshopt instead
+  doc.getRoot().listExtensionsUsed().filter((e) => e.extensionName === DRACO).forEach((e) => e.dispose());
   const textures = await compressTextures(doc, onStep);
   onStep?.('Merapikan geometri & animasi…');
-  await doc.transform(dedup(), instance({ min: 5 }), join({ keepNamed: false }), prune(), resample({ tolerance: RESAMPLE_TOLERANCE }));
+  await doc.transform(dedup(), instance({ min: 5 }), join({ keepNamed: false, filter: (node) => !isRepeatedDetail(node) }), prune(), resample({ tolerance: RESAMPLE_TOLERANCE }));
   const trianglesBefore = countTriangles(doc);
-  if (options.simplifyScenery && trianglesBefore > SIMPLIFY_ABOVE && countTriangles(doc, (p) => !isAnimatedSurface(p)) > 0) {
-    onStep?.('Menyederhanakan lingkungan…');
-    await doc.transform(weld());
-    for (const mesh of doc.getRoot().listMeshes())
-      for (const prim of mesh.listPrimitives()) {
-        if (prim.getMode() !== 4 || isAnimatedSurface(prim)) continue;
-        simplifyPrimitive(prim, { simplifier: MeshoptSimplifier, ratio: SIMPLIFY_RATIO, error: SIMPLIFY_ERROR });
+  if (options.simplify && trianglesBefore > SIMPLIFY_TARGET) {
+    onStep?.('Menyederhanakan bentuk…');
+    await doc.transform(dequantize(), weld());
+    // A mesh can be used in several places: simplified once
+    const prims = new Set(doc.getRoot().listMeshes().flatMap((m) => m.listPrimitives()));
+    const smallness = measureSmallness(doc);
+    const work = [...prims].map((prim) => ({ prim, run: simplifier(prim, smallness.get(prim)), kept: null as Uint32Array | null })).filter((w) => w.run);
+    const others = trianglesBefore - work.reduce((sum, w) => sum + w.prim.getIndices()!.getCount() / 3, 0);
+    for (const error of SIMPLIFY_ERRORS) {
+      let total = others;
+      for (const w of work) {
+        w.kept = w.run!(error);
+        total += w.kept.length / 3;
       }
+      if (total <= SIMPLIFY_TARGET) break;
+    }
+    for (const { prim, kept } of work) {
+      const indices = prim.getIndices()!;
+      if (!kept?.length || kept.length >= indices.getCount()) continue;
+      const n = prim.getAttribute('POSITION')!.getCount();
+      prim.setIndices(indices.clone().setArray(n > 65534 ? new Uint32Array(kept) : new Uint16Array(kept)));
+      compactPrimitive(prim);
+    }
     await doc.transform(prune());
   }
   const trianglesAfter = countTriangles(doc);
@@ -248,7 +411,8 @@ export async function compressGlb(
   onStep?.('Menyimpan…');
   const out = await io.writeBinary(doc);
 
-  if (out.byteLength >= input.byteLength) {
+  // Far fewer triangles are worth a file that is not smaller (e.g. it was packed with Draco before)
+  if (out.byteLength >= input.byteLength && trianglesAfter > trianglesBefore * 0.7) {
     return { data: input, before: input.byteLength, after: input.byteLength, textures, trianglesBefore, trianglesAfter: trianglesBefore };
   }
   return { data: out.slice().buffer as ArrayBuffer, before: input.byteLength, after: out.byteLength, textures, trianglesBefore, trianglesAfter };
