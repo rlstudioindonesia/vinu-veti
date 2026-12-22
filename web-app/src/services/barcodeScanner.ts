@@ -1,6 +1,7 @@
 import type { ZxingQr } from './zxingQr';
 import { applyHomography, homography, Point2 } from '../utils/qrPose';
 import { cameraLight } from './cameraLight';
+import { isIOS } from '../utils/platform';
 
 export interface QRAnchor {
   x: number; // Video pixel X (top-left of QR bounding box)
@@ -32,10 +33,13 @@ type NativeDetectorCtor = {
   getSupportedFormats?: () => Promise<string[]>;
 };
 
+// iPhone/iPad have no built-in QR detector: ZXing decodes on the main thread there, so it gets
+// smaller frames (and no full-resolution retries) to keep the camera view and the character smooth
+const IOS = isIOS();
 // Max width of the frame we analyse. Smaller = faster scanning on low-end phones.
-const SCAN_WIDTH = 960;
+const SCAN_WIDTH = IOS ? 720 : 960;
 // Max width of the cropped area around the QR while tracking
-const ROI_SCAN_WIDTH = 560;
+const ROI_SCAN_WIDTH = IOS ? 440 : 560;
 // Average brightness (0-255) below which the picture counts as dark: the torch button is offered and
 // frames are contrast-stretched before decoding
 const DARK_LEVEL = 70;
@@ -402,7 +406,7 @@ export class BarcodeScannerService {
     if (!result) {
       if (!assisting) {
         this.lastRegion = null; // lost it: scan the whole frame next time
-        this.fullResNext = !this.fullResNext && scale < 1;
+        this.fullResNext = !IOS && !this.fullResNext && scale < 1;
       }
       return null; // No QR in this frame
     }

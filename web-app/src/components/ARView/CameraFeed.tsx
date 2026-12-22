@@ -4,6 +4,7 @@ import { qrTracker } from '../../services/qrTracker';
 import { imageDetector, PICTURE_UNIT } from '../../services/imageDetector';
 import { RefreshCw, VideoOff } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { isIOS } from '../../utils/platform';
 
 interface CameraFeedProps {
   onBarcodeDetected: (barcode: string, anchor: QRAnchor) => void;
@@ -11,7 +12,8 @@ interface CameraFeedProps {
 }
 
 // Pause between scans (ms). A new scan only starts after the previous one finished.
-const SCAN_INTERVAL = 30;
+// iPhone/iPad decode on the main thread (no built-in QR detector): a longer pause leaves time to draw
+const SCAN_INTERVAL = isIOS() ? 80 : 30;
 // While the tracker follows the QR every frame, decoding is only needed now and then (to confirm
 // the QR and correct drift); fewer decodes leave the phone's CPU free for smooth tracking.
 const SCAN_INTERVAL_TRACKING = 250;

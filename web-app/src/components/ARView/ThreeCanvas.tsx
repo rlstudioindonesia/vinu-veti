@@ -10,7 +10,7 @@ import { focalFromVideo, Point2, qrPoseFromCorners } from '../../utils/qrPose';
 import { GravityTracker, GyroTracker, QrPoseStabilizer, uprightPose } from '../../utils/poseFilter';
 import { Hand, AlertTriangle, RotateCw, RotateCcw } from 'lucide-react';
 import { useI18n } from '../../i18n';
-import { isLowEndDevice } from '../../utils/platform';
+import { isLowEndDevice, isMemoryConstrained } from '../../utils/platform';
 
 interface ThreeCanvasProps {
   target: ARQRTarget | null;
@@ -104,7 +104,9 @@ interface Outgoing {
 // Render resolution adapts to how fast the phone draws the current character: detailed models
 // lower it a little (sharpness barely changes on a phone screen) instead of stuttering.
 const LOW_END = isLowEndDevice();
-const MAX_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, LOW_END ? 1.5 : 2);
+// iPhone/iPad: a 3× screen at ratio 2 makes a canvas Safari's memory limit does not leave room for
+const MEMORY_TIGHT = isMemoryConstrained();
+const MAX_PIXEL_RATIO = Math.min(window.devicePixelRatio || 1, MEMORY_TIGHT ? 1.5 : 2);
 const MIN_PIXEL_RATIO = Math.min(MAX_PIXEL_RATIO, LOW_END ? 0.75 : 1);
 const SLOW_FRAME_S = 1 / 40;
 const FAST_FRAME_S = 1 / 55;
@@ -783,7 +785,7 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({ target, upcoming, qrAn
         const next = upcoming[n];
         try {
           await prefetchSticker(next, lang);
-          if (cancelled || n > 0 || LOW_END || (!next.customGlbUrl && !next.customGlbFileName)) continue;
+          if (cancelled || n > 0 || MEMORY_TIGHT || (!next.customGlbUrl && !next.customGlbFileName)) continue;
           const key = modelKey(next, 0);
           if (isModelCached(key) || modelCacheRoom() < PREFETCH_RESERVE) continue;
           await loadGlbCached(key, () => resolveModelForAR(next, 0));
