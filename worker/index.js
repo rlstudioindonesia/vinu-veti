@@ -8,7 +8,12 @@
  *                                 -> token for 30 days
  *   PUT      /api/files/<path>    admin: store one file
  *   GET      /api/list?prefix=    admin: names of the stored files
- *   POST     /api/delete          admin: { keys: [...] } removes files no longer used
+ *   POST     /api/delete          admin: { keys: [...] } removes files no longer used (files named by
+ *                                 the current list or a list published in the last 7 days are kept)
+ *
+ * Security: login attempts are limited per IP and per name (rate-limit bindings in wrangler.jsonc,
+ * plus a lock-out per Worker instance); tokens are signed with a random key kept in R2 (never
+ * served); every published list is also kept in history/ so content can always be restored.
  *
  * A file that is not in R2 yet is copied once from the old Supabase bucket (LEGACY_CONTENT_URL), so
  * the content already published there does not have to be uploaded again (works once Supabase serves
@@ -26,6 +31,15 @@ const CORS = {
 };
 
 const TOKEN_DAYS = 30;
+// Published lists are kept this long; files they name cannot be deleted meanwhile, so a mistaken
+// (or malicious) publish can be undone from history/ in the bucket
+const KEEP_DAYS = 7;
+const HISTORY_PREFIX = 'history/manifest-';
+// Not served by /cdn/ (MAX_KEY), only read by this Worker
+const TOKEN_KEY_OBJECT = 'private/token-key';
+// Lock-out after repeated wrong passwords (per Worker instance, on top of the rate-limit bindings)
+const MAX_FAILS = 8;
+const LOCK_MS = 15 * 60 * 1000;
 const MAX_KEY = /^(manifest\.json|files\/[A-Za-z0-9._-]{1,200})$/;
 
 const json = (data, status = 200) =>
@@ -122,10 +136,61 @@ const accountsText = (env) => String(env.ADMIN_USERS || BUILD_ADMIN_USERS || '')
 const enc = new TextEncoder();
 const b64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
+let tokenKey = null;
+
+/**
+ * Random signing key, created once and kept in R2 (private/, never served): a token cannot be used to
+ * guess the passwords offline, and nothing has to be set up for it in the dashboard.
+ */
+async function tokenSecret(env) {
+  if (tokenKey) return tokenKey;
+  const stored = await env.CONTENT.get(TOKEN_KEY_OBJECT);
+  if (stored) {
+    tokenKey = await stored.text();
+  } else {
+    const key = b64url(crypto.getRandomValues(new Uint8Array(32)));
+    // Only written when still missing: two first logins at the same time agree on one key
+    await env.CONTENT.put(TOKEN_KEY_OBJECT, key, { onlyIf: { etagDoesNotMatch: '*' } }).catch(() => null);
+    tokenKey = await (await env.CONTENT.get(TOKEN_KEY_OBJECT))?.text() ?? key;
+  }
+  return tokenKey;
+}
+
 async function hmac(env, text) {
-  // The key is derived from the accounts: changing a password signs every admin out
-  const key = await crypto.subtle.importKey('raw', enc.encode(`vv-admin:${accountsText(env)}`), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  // The accounts are part of the key too: changing a password signs every admin out
+  const secret = `vv-admin:${await tokenSecret(env)}:${accountsText(env)}`;
+  const key = await crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   return b64url(await crypto.subtle.sign('HMAC', key, enc.encode(text)));
+}
+
+// ---- Login attempt limits ----
+
+const fails = new Map(); // IP -> { count, until }
+
+/** Rate-limit binding (wrangler.jsonc); missing binding = allowed (the lock-out below still applies). */
+async function withinLimit(limiter, key) {
+  if (!limiter?.limit) return true;
+  try {
+    return (await limiter.limit({ key })).success;
+  } catch {
+    return true;
+  }
+}
+
+function lockedFor(id) {
+  const f = fails.get(id);
+  return f && f.until > Date.now() ? f.until - Date.now() : 0;
+}
+
+function noteFailure(id) {
+  const f = fails.get(id) || { count: 0, until: 0 };
+  f.count++;
+  if (f.count >= MAX_FAILS) {
+    f.count = 0;
+    f.until = Date.now() + LOCK_MS;
+  }
+  fails.set(id, f);
+  if (fails.size > 5000) fails.clear(); // memory guard
 }
 
 /** ADMIN_USERS: "name:password" pairs separated by commas or new lines. */
@@ -160,15 +225,22 @@ async function login(request, env) {
     return json({ error: hint }, 503);
   }
   const body = await request.json().catch(() => ({}));
-  const email = String(body.email || '').trim().toLowerCase();
-  const password = String(body.password || '');
+  const email = String(body.email || '').trim().toLowerCase().slice(0, 200);
+  const password = String(body.password || '').slice(0, 500);
+  const ip = request.headers.get('CF-Connecting-IP') || 'unknown';
+  const tooMany = json({ error: 'Terlalu banyak percobaan login. Tunggu beberapa menit lalu coba lagi.' }, 429);
+  // Long lock-out per IP only: one per name would let anyone keep the real admin locked out
+  if (lockedFor(ip) > 0) return tooMany;
+  if (!(await withinLimit(env.LOGIN_IP_LIMIT, ip)) || !(await withinLimit(env.LOGIN_NAME_LIMIT, email))) return tooMany;
   const user = users.find((u) => u.email === email);
   // Same answer (and similar time) for a wrong email and a wrong password
   const ok = sameText(password, user ? user.password : `x${password}`) && !!user;
   if (!ok) {
+    noteFailure(ip);
     await new Promise((r) => setTimeout(r, 800));
     return json({ error: 'Nama pengguna atau password salah.' }, 401);
   }
+  fails.delete(ip);
   const expires = Math.floor(Date.now() / 1000) + TOKEN_DAYS * 86400;
   const payload = b64url(enc.encode(JSON.stringify({ email, exp: expires })));
   return json({ access_token: `${payload}.${await hmac(env, payload)}`, expires_at: expires, email });
@@ -187,12 +259,63 @@ async function adminEmail(request, env) {
   }
 }
 
+/** Every "files/…" path named anywhere in a published list. */
+function filesIn(value, out) {
+  if (typeof value === 'string') {
+    if (value.startsWith('files/')) out.add(value);
+  } else if (value && typeof value === 'object') {
+    for (const v of Object.values(value)) filesIn(v, out);
+  }
+  return out;
+}
+
+/** Files named by the current list or by a list published within KEEP_DAYS. */
+async function protectedFiles(env) {
+  const out = new Set();
+  const lists = ['manifest.json'];
+  const since = Date.now() - KEEP_DAYS * 86400 * 1000;
+  let cursor;
+  do {
+    const page = await env.CONTENT.list({ prefix: HISTORY_PREFIX, cursor, limit: 1000 });
+    for (const o of page.objects) {
+      const t = Number(o.key.slice(HISTORY_PREFIX.length).replace(/\.json$/, ''));
+      if (t >= since) lists.push(o.key);
+    }
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  for (const key of lists) {
+    const obj = await env.CONTENT.get(key);
+    if (!obj) continue;
+    try {
+      filesIn(JSON.parse(await obj.text()), out);
+    } catch {
+      // unreadable list: names nothing
+    }
+  }
+  return out;
+}
+
 async function handleApi(request, env, path) {
   if (path === 'login' && request.method === 'POST') return login(request, env);
   const email = await adminEmail(request, env);
   if (!email) return json({ error: 'Sesi login habis. Silakan login lagi.' }, 401);
 
-  if (request.method === 'PUT' && (path === 'manifest.json' || path.startsWith('files/'))) {
+  if (request.method === 'PUT' && path === 'manifest.json') {
+    // Checked before it replaces the list every phone reads, and kept in history/ (see KEEP_DAYS)
+    const text = await request.text();
+    let manifest;
+    try {
+      manifest = JSON.parse(text);
+    } catch {
+      manifest = null;
+    }
+    if (!manifest || !Array.isArray(manifest.targets)) return json({ error: 'Daftar konten tidak valid' }, 400);
+    const meta = { httpMetadata: { contentType: 'application/json', cacheControl: cacheControlFor('manifest.json') } };
+    await env.CONTENT.put(`${HISTORY_PREFIX}${Date.now()}.json`, text, { ...meta, customMetadata: { by: email } });
+    await env.CONTENT.put('manifest.json', text, meta);
+    return json({ ok: true, key: 'manifest.json' });
+  }
+  if (request.method === 'PUT' && path.startsWith('files/')) {
     const key = path;
     if (!MAX_KEY.test(key)) return json({ error: 'Nama file tidak valid' }, 400);
     if (!request.body) return json({ error: 'File kosong' }, 400);
@@ -212,9 +335,12 @@ async function handleApi(request, env, path) {
   }
   if (path === 'delete' && request.method === 'POST') {
     const body = await request.json().catch(() => ({}));
-    const keys = (Array.isArray(body.keys) ? body.keys : []).filter((k) => typeof k === 'string' && k.startsWith('files/') && MAX_KEY.test(k));
+    const requested = (Array.isArray(body.keys) ? body.keys : []).filter((k) => typeof k === 'string' && k.startsWith('files/') && MAX_KEY.test(k));
+    // Files still named by the current list or a recent one are never deleted, whoever asks
+    const kept = await protectedFiles(env);
+    const keys = requested.filter((k) => !kept.has(k.replace(/\.part\d+$/, '')));
     for (let i = 0; i < keys.length; i += 1000) await env.CONTENT.delete(keys.slice(i, i + 1000));
-    return json({ ok: true, deleted: keys.length });
+    return json({ ok: true, deleted: keys.length, kept: requested.length - keys.length });
   }
   return json({ error: 'not found' }, 404);
 }

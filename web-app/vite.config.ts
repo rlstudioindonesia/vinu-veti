@@ -104,9 +104,12 @@ export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), ...(mode === 'web' ? [serviceWorker()] : [])],
   base: './',
   resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
-    },
+    alias: [
+      { find: '@', replacement: path.resolve(__dirname, './src') },
+      // Pixel tools of glTF-Transform that the compressor never uses: they compile code at runtime,
+      // which the Content-Security-Policy (public/_headers) forbids (see src/utils/ndarrayStub.ts)
+      { find: /^ndarray(-pixels|-lanczos)?$/, replacement: path.resolve(__dirname, './src/utils/ndarrayStub.ts') },
+    ],
   },
   build: {
     // Android: into the app's assets. Web/iPhone: a normal folder to host (Cloudflare Pages, Netlify)

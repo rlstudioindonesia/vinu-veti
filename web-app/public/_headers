@@ -14,10 +14,15 @@
 
 # Security headers (browsers and Google Safe Browsing look for a careful site): no guessing of file
 # types, no embedding of the app on other sites, only the camera may be used (for scanning), never
-# the microphone, location or payments.
+# the microphone, location or payments. The Content-Security-Policy only lets the page run its own
+# code and talk to its own content addresses (domain, old Supabase bucket): a script slipped in from
+# elsewhere cannot run or send the admin login token away. blob: workers and WebAssembly are needed
+# by the 3D model decoders (Draco, Meshopt). Update connect-src/media-src when the content address
+# (VITE_CONTENT_API / VITE_LEGACY_CONTENT_URL in web-app/.env) changes.
 /*
   X-Content-Type-Options: nosniff
   X-Frame-Options: SAMEORIGIN
   Referrer-Policy: strict-origin-when-cross-origin
   Permissions-Policy: camera=(self), microphone=(), geolocation=(), payment=(), usb=(), bluetooth=()
   Cross-Origin-Opener-Policy: same-origin
+  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' blob: data: https://vinuveti.unisvet.ac.id https://ctowesyemrjkrjaitfft.supabase.co; img-src 'self' blob: data:; media-src 'self' blob: data: https://vinuveti.unisvet.ac.id https://ctowesyemrjkrjaitfft.supabase.co; style-src 'self' 'unsafe-inline'; font-src 'self' data:; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'
