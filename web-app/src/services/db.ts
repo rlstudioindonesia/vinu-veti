@@ -127,6 +127,74 @@ function shaKey(key: string): string {
   return `${key}#sha`;
 }
 
+/**
+ * In-memory index of the stored files: storage key → SHA-256 ('' = stored without one, null = not
+ * known yet: stored by an older version, its file row is read once). A key that is missing means the
+ * file is not stored. Read from the database once, in a single pass over the keys (no file is
+ * touched), then kept up to date by every write and delete here: content checks at start-up (dozens
+ * of files per sticker) then answer from memory instead of one database transaction per file.
+ */
+let shaIndex: Map<string, string | null> | null = null;
+let shaIndexLoading: Promise<Map<string, string | null>> | null = null;
+// Bumped by every write/delete: an index read while files changed is read again
+let shaIndexVersion = 0;
+
+function readShaIndex(db: IDBDatabase): Promise<Map<string, string | null>> {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_ASSETS], 'readonly');
+    const store = tx.objectStore(STORE_ASSETS);
+    const index = new Map<string, string | null>();
+    const shas = new Map<string, string>();
+    const keysReq = store.getAllKeys();
+    keysReq.onsuccess = () => {
+      const keys = keysReq.result as string[];
+      for (const k of keys) {
+        if (!k.endsWith('#sha')) {
+          index.set(k, null);
+          continue;
+        }
+        // Requested inside the same transaction (in this callback, while it is still active)
+        const r = store.get(k);
+        r.onsuccess = () => r.result?.sha && shas.set(k.slice(0, -4), r.result.sha);
+      }
+    };
+    tx.oncomplete = () => {
+      for (const [k, sha] of shas) if (index.has(k)) index.set(k, sha);
+      resolve(index);
+    };
+    tx.onerror = tx.onabort = () => reject(tx.error);
+  });
+}
+
+async function getShaIndex(): Promise<Map<string, string | null>> {
+  if (shaIndex) return shaIndex;
+  if (!shaIndexLoading) {
+    shaIndexLoading = (async () => {
+      const db = await getDB();
+      for (;;) {
+        const version = shaIndexVersion;
+        const index = await readShaIndex(db);
+        if (version === shaIndexVersion) return index;
+      }
+    })();
+    shaIndexLoading.then(
+      (index) => (shaIndex = index),
+      () => undefined
+    ).finally(() => (shaIndexLoading = null));
+  }
+  return shaIndexLoading;
+}
+
+function noteStored(key: string, sha: string | undefined) {
+  shaIndexVersion++;
+  shaIndex?.set(key, sha || '');
+}
+
+function noteDeleted(key: string) {
+  shaIndexVersion++;
+  shaIndex?.delete(key);
+}
+
 function txDone(tx: IDBTransaction): Promise<void> {
   return new Promise((resolve, reject) => {
     tx.oncomplete = () => resolve();
@@ -154,7 +222,23 @@ async function putAsset(key: string, data: FileData, name: string, type: 'glb' |
   store.put({ id: key, data: blob, name, type, sha, createdAt: Date.now() });
   if (sha) store.put({ id: shaKey(key), sha });
   else store.delete(shaKey(key));
-  await txDone(tx);
+  try {
+    await txDone(tx);
+  } finally {
+    // Also after a failed write: the index is read again from the database
+    if (tx.error) dropShaIndex();
+    else noteStored(key, sha);
+  }
+}
+
+function dropShaIndex() {
+  shaIndexVersion++;
+  shaIndex = null;
+}
+
+// Another tab (e.g. the admin panel open twice on a laptop) may have changed files meanwhile
+if (typeof document !== 'undefined') {
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && dropShaIndex());
 }
 
 /** Deletes stored files and their SHA rows. */
@@ -162,20 +246,25 @@ function deleteKeys(store: IDBObjectStore, keys: string[]) {
   keys.forEach((k) => {
     store.delete(k);
     store.delete(shaKey(k));
+    noteDeleted(k);
   });
 }
 
 /** SHA-256 recorded when a file was mirrored from the online content (used to skip unchanged files). */
 async function getAssetSha(key: string): Promise<string | null> {
   try {
-    const db = await getDB();
-    const store = db.transaction([STORE_ASSETS], 'readonly').objectStore(STORE_ASSETS);
-    const meta = await requestToPromise(store.get(shaKey(key)));
-    if (meta) return meta.sha || null;
+    const index = await getShaIndex();
+    if (!index.has(key)) return null; // not stored
+    const known = index.get(key);
+    if (known !== null && known !== undefined) return known || null;
     // Files stored by older versions have no SHA row yet: read the file row once and add it
-    if ((await requestToPromise(db.transaction([STORE_ASSETS], 'readonly').objectStore(STORE_ASSETS).count(key))) === 0) return null;
+    const db = await getDB();
     const row = await requestToPromise(db.transaction([STORE_ASSETS], 'readonly').objectStore(STORE_ASSETS).get(key));
     if (row?.sha) db.transaction([STORE_ASSETS], 'readwrite').objectStore(STORE_ASSETS).put({ id: shaKey(key), sha: row.sha });
+    if (index === shaIndex && index.get(key) === null) {
+      if (row) index.set(key, row.sha || '');
+      else index.delete(key);
+    }
     return row?.sha || null;
   } catch {
     return null;
@@ -184,6 +273,8 @@ async function getAssetSha(key: string): Promise<string | null> {
 
 async function getAsset(key: string): Promise<FileData | null> {
   try {
+    // Known not to be stored (e.g. a file still served from online / the APK): no database read
+    if (shaIndex && !shaIndex.has(key)) return null;
     const db = await getDB();
     const tx = db.transaction([STORE_ASSETS], 'readonly');
     const row = await requestToPromise(tx.objectStore(STORE_ASSETS).get(key));
