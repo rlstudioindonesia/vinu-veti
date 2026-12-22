@@ -56,7 +56,7 @@ jobs:
           OUT="$RUNNER_TEMP/test"; mkdir -p "$OUT"; LOG="$OUT/app.log"; touch "$LOG"
           xcrun simctl launch --console-pty "$UDID" id.ac.unisvet.vinuveti > "$LOG" 2>&1 &
           SHOTS=0
-          for _ in $(seq 1 400); do
+          for _ in $(seq 1 600); do
             N=$(grep -c 'VVTEST\] SHOT' "$LOG" || true)
             if [ "$N" -gt "$SHOTS" ]; then
               SHOTS=$N

@@ -15,10 +15,10 @@ const content = JSON.parse(fs.readFileSync(path.join(dir, 'content/manifest.json
 const usable = content.targets.filter((t) => t.model && t.voices?.id);
 const scenes = [];
 for (const t of usable.slice(0, 3)) {
-  scenes.push({ name: `QR ${t.qrCode}`, img: await QRCode.toDataURL(t.qrCode, { width: 600, margin: 2 }), size: 0.55 });
+  scenes.push({ name: `QR ${t.qrCode}`, title: t.name, img: await QRCode.toDataURL(t.qrCode, { width: 600, margin: 2 }), size: 0.55 });
 }
 const withPicture = usable.find((t) => t.picture?.file);
-if (withPicture) scenes.push({ name: `gambar ${withPicture.qrCode}`, img: `./content/${withPicture.picture.file}`, size: 0.85 });
+if (withPicture) scenes.push({ name: `gambar ${withPicture.qrCode}`, title: withPicture.name, img: `./content/${withPicture.picture.file}`, size: 0.85 });
 if (scenes.length === 0) throw new Error('Tidak ada stiker lengkap (model + suara) untuk dites');
 
 function runner(scenes) {
@@ -99,7 +99,9 @@ function runner(scenes) {
         played.length = 0;
         current = { ...scene, el };
         const start = performance.now();
-        const t = await until(() => played[0], 40000);
+        // The voice AND the character of this very sticker (a slow phone may still play the previous one)
+        const shown = () => document.body.innerText.includes(scene.title) && window.__vvAR?.presence > 0.9;
+        const t = await until(() => played[0] && shown() && performance.now(), 90000);
         let frames = 0;
         let on = true;
         const count = () => {
@@ -110,10 +112,11 @@ function runner(scenes) {
         await wait(2500);
         on = false;
         if (t) ok++;
-        log(`${t ? 'OK' : 'GAGAL'} ${scene.name}: ${t ? `karakter + suara muncul setelah ${((t - start) / 1000).toFixed(1)} detik` : 'tidak muncul dalam 40 detik'}, ${(frames / 2.5).toFixed(0)} fps, karakter digambar ${window.__vvAR?.draw ?? '-'} kali/detik`);
+        log(`${t ? 'OK' : 'GAGAL'} ${scene.name}: ${t ? `karakter + suara muncul setelah ${((t - start) / 1000).toFixed(1)} detik` : 'tidak muncul dalam 90 detik'}, ${(frames / 2.5).toFixed(0)} fps, karakter digambar ${window.__vvAR?.draw ?? '-'} kali/detik`);
         log(`SHOT ${scene.name.replace(/\W+/g, '-')}`);
         await wait(4000);
         current = null;
+        await until(() => !(window.__vvAR?.presence > 0), 20000);
         await wait(3000);
       }
       log(`SELESAI ${ok}/${scenes.length}`);

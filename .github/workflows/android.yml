@@ -93,7 +93,7 @@ jobs:
           adb logcat -c; adb logcat -v time > "$LOG" &
           adb shell am start -W -n $APP/com.example.MainActivity
           SHOTS=0
-          for _ in $(seq 1 420); do
+          for _ in $(seq 1 600); do
             N=$(grep -ac 'VVTEST\] SHOT' "$LOG" || true)
             if [ "$N" -gt "$SHOTS" ]; then
               SHOTS=$N
