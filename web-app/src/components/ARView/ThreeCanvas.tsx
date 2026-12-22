@@ -1057,14 +1057,14 @@ export const ThreeCanvas: React.FC<ThreeCanvasProps> = ({ target, upcoming, qrAn
       )}
 
       {showGestureHint && qrAnchor && !showHint && (
-        <div className="absolute top-18 left-1/2 -translate-x-1/2 bg-black/70 px-3 py-1.5 rounded-full border border-white/10 text-white/90 text-[11px] shadow-lg flex items-center gap-1.5 whitespace-nowrap">
+        <div className="absolute top-[calc(4.5rem+var(--sat))] left-1/2 -translate-x-1/2 bg-black/70 px-3 py-1.5 rounded-full border border-white/10 text-white/90 text-[11px] shadow-lg flex items-center gap-1.5 whitespace-nowrap">
           <Hand className="w-3.5 h-3.5 text-emerald-400 animate-bounce" />
           <span>{tr('gestureHint')}</span>
         </div>
       )}
 
       {showHint && qrAnchor && (
-        <div className="absolute top-18 left-1/2 -translate-x-1/2 bg-black/70 px-3 py-1.5 rounded-full border border-white/10 text-white/90 text-[11px] shadow-lg flex items-center gap-1.5">
+        <div className="absolute top-[calc(4.5rem+var(--sat))] left-1/2 -translate-x-1/2 bg-black/70 px-3 py-1.5 rounded-full border border-white/10 text-white/90 text-[11px] shadow-lg flex items-center gap-1.5">
           <Hand className="w-3.5 h-3.5 text-emerald-400 animate-bounce" />
           <span>{tr('tapToChange')}</span>
         </div>

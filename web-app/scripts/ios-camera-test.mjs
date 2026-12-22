@@ -48,11 +48,19 @@ function runner(scenes) {
   };
   setInterval(draw, 33);
   draw();
-  const media = navigator.mediaDevices ?? {};
-  if (!navigator.mediaDevices) Object.defineProperty(navigator, 'mediaDevices', { value: media });
+  const media = navigator.mediaDevices;
   log(`info secure=${isSecureContext} getUserMedia=${typeof media.getUserMedia} subtle=${!!crypto.subtle} url=${location.origin}`);
-  media.getUserMedia = async () => {
-    log('kamera diminta');
+  // On the prototype: iPhone (WebKit) ignores a replacement on navigator.mediaDevices itself. The
+  // simulator's own test camera is opened first, to check that the app may use the camera.
+  const realCamera = MediaDevices.prototype.getUserMedia;
+  MediaDevices.prototype.getUserMedia = async function (c) {
+    try {
+      const s = await realCamera.call(this, c);
+      s.getTracks().forEach((t) => t.stop());
+      log('OK izin kamera: kamera bisa dibuka');
+    } catch (e) {
+      log(`izin kamera: ${e.name}`);
+    }
     return canvas.captureStream(30);
   };
   const played = [];
@@ -81,7 +89,7 @@ function runner(scenes) {
       await wait(1500);
       await until(() => !/belum tersedia/i.test(document.body.innerText), 60000);
       log('SHOT beranda');
-      await wait(4000);
+      await wait(12000);
       await tap(/BUKA KAMERA/i);
       await tap(/Saya Mengerti/i);
       let ok = 0;

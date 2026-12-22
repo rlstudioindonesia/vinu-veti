@@ -9,6 +9,14 @@ interface ARScannerOverlayProps {
   onBackToHome: () => void;
 }
 
+// Full-screen iPhone app: the buttons stay clear of the clock, the camera cut-out and the home bar
+const SAFE_AREA: React.CSSProperties = {
+  top: 'var(--sat)',
+  bottom: 'var(--sab)',
+  left: 'var(--sal)',
+  right: 'var(--sar)',
+};
+
 export const ARScannerOverlay: React.FC<ARScannerOverlayProps> = ({
   activeTarget,
   onBackToHome,
@@ -29,7 +37,7 @@ export const ARScannerOverlay: React.FC<ARScannerOverlayProps> = ({
     }
   };
   return (
-    <div className="absolute inset-0 pointer-events-none z-30 flex flex-col justify-between p-3 sm:p-5">
+    <div className="absolute inset-0 pointer-events-none z-30 flex flex-col justify-between p-3 sm:p-5" style={SAFE_AREA}>
       {/* Minimal Top Header - Back Button */}
       <div className="flex items-center justify-between pointer-events-auto pt-2 sm:pt-3">
         <button

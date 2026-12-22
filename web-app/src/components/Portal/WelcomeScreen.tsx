@@ -61,7 +61,7 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({ onStartCamera, onO
         <Star className="absolute right-6 top-[380px] w-5 animate-pulse" />
       </div>
 
-      <div className="relative mx-auto flex min-h-full max-w-md flex-col px-4 pb-6 pt-4">
+      <div className="relative mx-auto flex min-h-full max-w-md flex-col px-4 pb-[calc(1.5rem+var(--sab))] pt-[calc(1rem+var(--sat))]">
         {/* Top bar */}
         <div className="flex items-center justify-between gap-2">
           <div
