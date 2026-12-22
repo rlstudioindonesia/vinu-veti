@@ -78,6 +78,9 @@ class ImageDetector {
   private worker: Worker | null = null;
   private failed = false;
   private codes = new Map<string, string>(); // picture key → sticker code
+  // Sticker code → key of its picture seen last: a sticker can have two picture designs, and the
+  // one being tracked is the one to confirm
+  private lastKey = new Map<string, string>();
   private sent = new Set<string>();
   private loading = new Set<string>();
   private nextId = 1;
@@ -191,7 +194,8 @@ class ImageDetector {
     const h = Math.round(vh * s);
     const timestamp = Date.now();
     const mediaTime = video.currentTime;
-    const onlyKey = only ? [...this.codes].find(([, c]) => c === only)?.[0] : undefined;
+    const last = only ? this.lastKey.get(only) : undefined;
+    const onlyKey = only ? (last && this.codes.get(last) === only ? last : [...this.codes].find(([, c]) => c === only)?.[0]) : undefined;
     const id = this.nextId++;
     const reply = new Promise<{ found: { key: string; corners: Corners } | null; noBitmap?: boolean }>((resolve) => {
       this.waiting.set(id, resolve);
@@ -222,6 +226,7 @@ class ImageDetector {
     if (!r.found) return null;
     const text = this.codes.get(r.found.key);
     if (!text) return null;
+    this.lastKey.set(text, r.found.key);
     const corners = r.found.corners.map((c) => ({ x: c.x / s, y: c.y / s }));
     return {
       text,

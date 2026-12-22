@@ -198,9 +198,17 @@ export function audioKey(id: string, lang: VoiceLang = 'id'): string {
   return lang === 'id' ? `${id}_audio` : `${id}_audio_${lang}`;
 }
 
+/** A sticker can have two picture designs (e.g. two editions of the book); either one shows the model. */
+export type PictureSlot = 1 | 2;
+export const PICTURE_SLOTS: PictureSlot[] = [1, 2];
+
 /** Storage key of a sticker's picture (picture tracking). Stored like a model file. */
-export function pictureKey(id: string): string {
-  return `${id}_picture`;
+export function pictureKey(id: string, slot: PictureSlot = 1): string {
+  return slot === 1 ? `${id}_picture` : `${id}_picture2`;
+}
+
+export function pictureOf(target: ARQRTarget, slot: PictureSlot): VoiceFile | undefined {
+  return slot === 1 ? target.picture : target.picture2;
 }
 
 /** File id used for the native (app-private) copy of a voice. */
@@ -275,7 +283,7 @@ export const ARDatabase = {
   },
 
   async deleteTarget(target: ARQRTarget): Promise<void> {
-    const ids = [target.id, pictureKey(target.id), ...(target.assets || []).map((a) => a.id)];
+    const ids = [target.id, pictureKey(target.id), pictureKey(target.id, 2), ...(target.assets || []).map((a) => a.id)];
     // Every voice: main, 2nd voice, extra animations' own voices, all languages
     const owners = voiceOwners(target);
     await nativeQueue;
@@ -394,14 +402,15 @@ export async function resolveModelSource(
 }
 
 /** Best available source of the sticker's picture (picture tracking), null when it has none. */
-export async function resolvePictureSource(target: ARQRTarget): Promise<FileData | string | null> {
-  if (!target.picture) return null;
-  const key = pictureKey(target.id);
+export async function resolvePictureSource(target: ARQRTarget, slot: PictureSlot = 1): Promise<FileData | string | null> {
+  const pic = pictureOf(target, slot);
+  if (!pic) return null;
+  const key = pictureKey(target.id, slot);
   const stored = await ARDatabase.getAssetBlob(key);
   if (stored) return stored;
   const nativeUrl = getAndroidBridge()?.getModelUrl?.(key);
   if (nativeUrl) return nativeUrl;
-  return target.picture.url || null;
+  return pic.url || null;
 }
 
 /** Best available source of the sticker's voice in a language (null when there is none). */
