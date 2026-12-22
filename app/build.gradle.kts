@@ -1,4 +1,8 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.net.HttpURLConnection
+import java.net.URI
+import java.security.MessageDigest
+import groovy.json.JsonSlurper
 
 plugins {
   alias(libs.plugins.android.application)
@@ -16,8 +20,8 @@ android {
     applicationId = "com.aistudio.arbook.kxywzp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 20
-    versionName = "20.0"
+    versionCode = 21
+    versionName = "21.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -192,13 +196,13 @@ abstract class BundleContentTask : DefaultTask() {
   }
 
   private fun fetch(url: String): Pair<Int, ByteArray?> {
-    val c = java.net.URI(url).toURL().openConnection() as java.net.HttpURLConnection
+    val c = URI(url).toURL().openConnection() as HttpURLConnection
     c.connectTimeout = 30_000
     c.readTimeout = 180_000
     c.setRequestProperty("Cache-Control", "no-cache")
     try {
       val code = c.responseCode
-      return code to (if (code in 200..299) c.inputStream.use { it.readBytes() } else null)
+      return code to (if (code in 200..299) c.inputStream.use { stream -> stream.readBytes() } else null)
     } finally {
       c.disconnect()
     }
@@ -210,7 +214,7 @@ abstract class BundleContentTask : DefaultTask() {
   }
 
   private fun sha256(bytes: ByteArray): String =
-    java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+    MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { b -> "%02x".format(b) }
 
   @Suppress("UNCHECKED_CAST")
   private fun fill(base: String, out: File) {
@@ -221,7 +225,7 @@ abstract class BundleContentTask : DefaultTask() {
       return
     }
     if (body == null) throw GradleException("manifest.json: HTTP $code")
-    val manifest = groovy.json.JsonSlurper().parse(body) as Map<String, Any?>
+    val manifest = JsonSlurper().parse(body) as Map<String, Any?>
     val targets = manifest["targets"] as? List<Map<String, Any?>> ?: throw GradleException("manifest.json tidak valid")
 
     // Files of one sticker: path -> (SHA-256, size)
@@ -347,9 +351,9 @@ val bundleContent = tasks.register<BundleContentTask>("bundleContent") {
   outputDir.set(layout.buildDirectory.dir("generated/vvContent"))
 }
 
-// Release builds (the AAB for the Play Store) only: test runs from the editor stay quick
+// Generated content bundle attached to all variants so both debug and release have access to bundled offline assets
 androidComponents {
-  onVariants(selector().withBuildType("release")) { variant ->
+  onVariants { variant ->
     variant.sources.assets?.addGeneratedSourceDirectory(bundleContent, BundleContentTask::outputDir)
   }
 }

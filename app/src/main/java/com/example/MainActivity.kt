@@ -612,6 +612,35 @@ fun ARBookScreen(
                 request: WebResourceRequest?
               ): WebResourceResponse? {
                 if (request != null) {
+                  val url = request.url
+                  val path = url.path.orEmpty()
+                  if (url.host == "appassets.androidplatform.net" && path.startsWith("/assets/")) {
+                    val assetPath = path.removePrefix("/assets/")
+                    val assetStream = try {
+                      ctx.assets.open(assetPath)
+                    } catch (e: Exception) {
+                      null
+                    }
+                    if (assetStream != null) {
+                      val mimeType = when {
+                        assetPath.endsWith(".html") -> "text/html"
+                        assetPath.endsWith(".js") -> "application/javascript"
+                        assetPath.endsWith(".css") -> "text/css"
+                        assetPath.endsWith(".json") || assetPath.endsWith(".webmanifest") -> "application/json"
+                        assetPath.endsWith(".png") -> "image/png"
+                        assetPath.endsWith(".jpg") || assetPath.endsWith(".jpeg") -> "image/jpeg"
+                        assetPath.endsWith(".webp") -> "image/webp"
+                        assetPath.endsWith(".svg") -> "image/svg+xml"
+                        assetPath.endsWith(".mp3") -> "audio/mpeg"
+                        assetPath.endsWith(".glb") -> "model/gltf-binary"
+                        else -> null
+                      }
+                      return WebResourceResponse(mimeType, "UTF-8", assetStream)
+                    } else if (assetPath.startsWith("www/content/")) {
+                      // Gracefully return 404 for unbundled content without triggering WebViewAssetLoader error logs
+                      return WebResourceResponse("application/json", "UTF-8", 404, "Not Found", null, null)
+                    }
+                  }
                   val response = assetLoader.shouldInterceptRequest(request.url)
                   if (response != null) {
                     return response
