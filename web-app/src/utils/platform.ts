@@ -32,6 +32,11 @@ export function isAndroidApp(): boolean {
   return !!(window as unknown as { AndroidBridge?: unknown }).AndroidBridge;
 }
 
+/** The iPhone/iPad app from Apple (TestFlight / App Store), built with `npm run build:ios`. */
+export function isIOSApp(): boolean {
+  return import.meta.env.MODE === 'ios';
+}
+
 type PermissionApi = { requestPermission?: () => Promise<'granted' | 'denied'> };
 
 /**

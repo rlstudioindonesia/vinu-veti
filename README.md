@@ -36,6 +36,8 @@ dulu, konten hasil script itu (`app/src/main/assets/www/content`) yang dipakai.
 
 Gratis sebagai Web App (PWA), tanpa App Store: lihat [docs/IPHONE.md](docs/IPHONE.md). Build: `npm run build:web` (hasil di `web-app/dist`).
 
+Aplikasi iPhone asli yang dipasang lewat link (TestFlight / Unlisted App): lihat [docs/IOS-APP.md](docs/IOS-APP.md).
+
 ## Diagnosa pelacakan AR
 
 Cara kerja pelacakan: QR dibaca (ZXing / BarcodeDetector) untuk mengenali stiker, lalu **pelacak optik**

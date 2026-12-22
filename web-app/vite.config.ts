@@ -112,8 +112,9 @@ export default defineConfig(({ mode }) => ({
     ],
   },
   build: {
-    // Android: into the app's assets. Web/iPhone: a normal folder to host (Cloudflare Pages, Netlify)
-    outDir: mode === 'web' ? path.resolve(__dirname, 'dist') : path.resolve(__dirname, '../app/src/main/assets/www'),
+    // Android: into the app's assets. Web: a normal folder to host (Cloudflare Pages, Netlify).
+    // iPhone app (docs/IOS-APP.md): copied into the Xcode project by Capacitor
+    outDir: mode === 'web' ? path.resolve(__dirname, 'dist') : mode === 'ios' ? path.resolve(__dirname, 'dist-ios') : path.resolve(__dirname, '../app/src/main/assets/www'),
     emptyOutDir: true,
   },
 }));

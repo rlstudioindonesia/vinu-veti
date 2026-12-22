@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Share, PlusSquare, Smartphone, X, MoreVertical, Download } from 'lucide-react';
 import { loadSavedLang, useI18n } from '../../i18n';
-import { isAndroid, isAndroidApp, isAndroidInAppBrowser, isIOS, isStandalone } from '../../utils/platform';
+import { isAndroid, isAndroidApp, isAndroidInAppBrowser, isIOS, isIOSApp, isStandalone } from '../../utils/platform';
 import { promptInstall, useCanPromptInstall } from '../../utils/installPrompt';
 
 const DISMISS_KEY = 'vv_install_hint_dismissed';
@@ -26,9 +26,9 @@ function dismissed(): boolean {
   }
 }
 
-/** Web version on a phone, not installed yet (the Play Store app and installed apps need no hint). */
+/** Web version on a phone, not installed yet (the Play Store / iPhone apps and installed apps need no hint). */
 function canSuggest(): boolean {
-  return !isStandalone() && !isAndroidApp() && (isIOS() || isAndroid());
+  return !isStandalone() && !isAndroidApp() && !isIOSApp() && (isIOS() || isAndroid());
 }
 
 /** Other iPhone browsers (Chrome, in-app browsers) cannot add web apps to the home screen everywhere. */
@@ -187,7 +187,7 @@ export const InstallButton: React.FC = () => {
   const { t } = useI18n();
   const canPrompt = useCanPromptInstall();
   const [open, setOpen] = useState(false);
-  if (isStandalone() || isAndroidApp()) return null;
+  if (isStandalone() || isAndroidApp() || isIOSApp()) return null;
 
   const android = isAndroid();
   const label = android ? 'installButtonAndroid' : isIOS() || !canPrompt ? 'installButton' : 'installButtonApp';

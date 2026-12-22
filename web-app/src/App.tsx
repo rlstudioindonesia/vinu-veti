@@ -14,7 +14,7 @@ import { LanguagePicker } from './components/Portal/LanguagePicker';
 import { ARSafetyNotice } from './components/ARView/ARSafetyNotice';
 import type { ContentStatus } from './components/Portal/WelcomeScreen';
 import { loadSavedLang, useI18n } from './i18n';
-import { requestMotionPermission } from './utils/platform';
+import { requestMotionPermission, isIOSApp } from './utils/platform';
 import { currentRoute, leaveRoute, pushRoute, replaceRoute } from './utils/route';
 
 // Loaded on demand so the app starts fast: AR (three.js + QR scanner) is fetched in the background
@@ -49,6 +49,7 @@ const SHOW_ADMIN_BUTTON = import.meta.env.DEV || import.meta.env.VITE_ENABLE_ADM
 
 /** Developer mode is open to this browser: admin account still logged in, or unlocked this session. */
 function isAdminAuthorized(): boolean {
+  if (isIOSApp()) return false;
   try {
     return !!getCloudUser() || sessionStorage.getItem('ar_admin_auth') === 'true';
   } catch {
@@ -355,6 +356,8 @@ export default function App() {
   };
 
   const handleOpenAdmin = () => {
+    // Apple does not allow hidden features: the iPhone app has no admin menu (use Android or the web)
+    if (isIOSApp()) return;
     if (isAdminAuthorized()) openAdmin();
     else setIsAdminLoginOpen(true);
   };

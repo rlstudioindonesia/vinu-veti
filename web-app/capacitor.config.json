@@ -1,0 +1,10 @@
+{
+  "appId": "id.ac.unisvet.vinuveti",
+  "appName": "Vinu & Veti",
+  "webDir": "dist-ios",
+  "backgroundColor": "#CFEFFB",
+  "ios": {
+    "contentInset": "never",
+    "scrollEnabled": false
+  }
+}
