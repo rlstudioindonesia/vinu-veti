@@ -1,5 +1,6 @@
 # iPhone/iPad app (docs/IOS-APP.md).
-#  - Push that changes the Xcode project: only checks that the app builds and starts (simulator, no Apple account)
+#  - Push that changes the Xcode project: checks that the app builds and that the AR view works (simulator with a fake
+#    camera, web-app/scripts/ios-camera-test.mjs; no Apple account)
 #    and makes an unsigned IPA for a test on your own iPhone.
 #  - Actions > "iPhone app" > Run workflow: signed build, uploaded to TestFlight / App Store Connect.
 name: iPhone app
@@ -9,6 +10,7 @@ on:
     paths:
       - 'web-app/ios/**'
       - 'web-app/capacitor.config.json'
+      - 'web-app/scripts/ios-camera-test.mjs'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
     inputs:
@@ -38,27 +40,45 @@ jobs:
           node-version: 24
       - run: npm ci
       - run: npm run build:ios
+      # The simulator has no camera: a fake one shows a sticker, so the AR view can be tested
+      - run: node scripts/ios-camera-test.mjs
       - name: Build for the simulator
         run: |
           xcodebuild -version
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
             -destination 'generic/platform=iOS Simulator' -derivedDataPath build-ios \
             CODE_SIGNING_ALLOWED=NO -quiet build
-      - name: Start the app and take a screenshot
+      - name: Test the app (camera, 3D character, voice)
         run: |
           UDID=$(xcrun simctl list devices available -j | jq -r '[.devices[][] | select(.name | startswith("iPhone"))][0].udid')
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build-ios/Build/Products/Debug-iphonesimulator/App.app
-          xcrun simctl launch "$UDID" id.ac.unisvet.vinuveti
-          sleep 45
-          xcrun simctl io "$UDID" screenshot "$RUNNER_TEMP/app.png"
-          # Fails when the app is no longer running (crashed)
-          xcrun simctl spawn "$UDID" launchctl list | grep id.ac.unisvet.vinuveti
+          OUT="$RUNNER_TEMP/test"; mkdir -p "$OUT"; LOG="$OUT/app.log"; touch "$LOG"
+          xcrun simctl launch --console-pty "$UDID" id.ac.unisvet.vinuveti > "$LOG" 2>&1 &
+          SHOTS=0
+          for _ in $(seq 1 400); do
+            N=$(grep -c 'VVTEST\] SHOT' "$LOG" || true)
+            if [ "$N" -gt "$SHOTS" ]; then
+              SHOTS=$N
+              xcrun simctl io "$UDID" screenshot "$OUT/$N.png" >/dev/null 2>&1 || true
+            fi
+            grep -q 'VVTEST\] SELESAI' "$LOG" && break
+            sleep 1
+          done
+          grep -aE 'VVTEST|rror' "$LOG" | cut -c1-300 | head -80 || true
+          # Small copies in the log, readable without downloading the artifact
+          for f in "$OUT"/*.png; do
+            [ -e "$f" ] || continue
+            sips -Z 700 -s format jpeg -s formatOptions 45 "$f" --out "$f.jpg" >/dev/null
+            echo "IMG $(basename "$f") $(base64 -i "$f.jpg" | tr -d '\n')"
+          done
+          RESULT=$(grep -aoE 'SELESAI [0-9]+/[0-9]+' "$LOG" | head -1 | cut -d' ' -f2)
+          [ -n "$RESULT" ] && [ "${RESULT%/*}" = "${RESULT#*/}" ]
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: screenshot
-          path: ${{ runner.temp }}/app.png
+          path: ${{ runner.temp }}/test
           if-no-files-found: ignore
 
   # Unsigned app for a test on your own iPhone (docs/IOS-APP.md): Sideloadly signs it with an Apple ID
