@@ -1,5 +1,6 @@
 # iPhone/iPad app (docs/IOS-APP.md).
-#  - Push that changes the Xcode project: only checks that the app builds and starts (simulator, no Apple account).
+#  - Push that changes the Xcode project: only checks that the app builds and starts (simulator, no Apple account)
+#    and makes an unsigned IPA for a test on your own iPhone.
 #  - Actions > "iPhone app" > Run workflow: signed build, uploaded to TestFlight / App Store Connect.
 name: iPhone app
 
@@ -59,6 +60,41 @@ jobs:
           name: screenshot
           path: ${{ runner.temp }}/app.png
           if-no-files-found: ignore
+
+  # Unsigned app for a test on your own iPhone (docs/IOS-APP.md): Sideloadly signs it with an Apple ID
+  ipa:
+    if: github.event_name == 'push'
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults:
+      run:
+        working-directory: web-app
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: npm run build:ios
+      - name: Build for iPhone (unsigned)
+        run: |
+          xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Release \
+            -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" CODE_SIGNING_ALLOWED=NO -quiet archive
+          mkdir "$RUNNER_TEMP/Payload"
+          cp -R "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" "$RUNNER_TEMP/Payload/"
+          cd "$RUNNER_TEMP"
+          zip -qry VinuVeti-uji-coba.ipa Payload
+          ls -lh VinuVeti-uji-coba.ipa
+          lipo -info Payload/App.app/App
+          ls Payload/App.app Payload/App.app/Frameworks || true
+          test -s Payload/App.app/public/content/manifest.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VinuVeti-uji-coba-ipa
+          path: ${{ runner.temp }}/VinuVeti-uji-coba.ipa
+          compression-level: 0
+          retention-days: 14
 
   testflight:
     if: github.event_name == 'workflow_dispatch'

@@ -42,6 +42,13 @@ Jangan kirim file `.p8` lewat chat atau menyimpannya di repo ini.
 GitHub → **Actions → iPhone app → Run workflow** → isi versi (mis. `1.0.0`). Tombol ini muncul setelah file
 `.github/workflows/ios.yml` ada di `main`. Setelah selesai diproses Apple, build muncul di App Store Connect → TestFlight.
 
+## Uji coba di iPhone sendiri (tanpa akun berbayar)
+
+Setiap perubahan proyek iPhone membuat file IPA uji coba: GitHub → **Actions → iPhone app** → build terbaru →
+**Artifacts → VinuVeti-uji-coba-ipa** (tersimpan 14 hari). Ekstrak ZIP-nya, lalu pasang dari Windows dengan
+[Sideloadly](https://sideloadly.io) memakai Apple ID gratis (sebaiknya akun cadangan). Berlaku 7 hari, lalu perlu dipasang
+ulang. Hanya untuk mencoba, bukan untuk dibagikan.
+
 ## Tahap 1: TestFlight
 
 App Store Connect → aplikasi → **TestFlight** → buat grup **External Testing** → tambahkan build → kirim ke
