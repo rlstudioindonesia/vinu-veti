@@ -57,3 +57,12 @@ export function isLowEndDevice(): boolean {
   const cores = navigator.hardwareConcurrency || 8;
   return (mem !== undefined && mem <= 3) || cores <= 4;
 }
+
+/**
+ * Safari on iPhone/iPad closes a page that uses too much memory (it reloads or shows "a problem
+ * occurred"), at a much lower limit than Android browsers. Big textures, a large canvas and models
+ * decoded ahead of time are kept small there, like on budget phones.
+ */
+export function isMemoryConstrained(): boolean {
+  return isLowEndDevice() || isIOS();
+}

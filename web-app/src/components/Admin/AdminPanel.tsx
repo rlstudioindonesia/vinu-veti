@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { ARQRTarget, ARQRTargetAsset } from '../../types/arBook';
-import { ARDatabase, audioKey, pictureKey, resolveAudioSource, resolvePictureSource, secondVoiceOwner, voiceOf, voicesOfOwner } from '../../services/db';
+import { ARDatabase, audioKey, PICTURE_SLOTS, PictureSlot, pictureKey, pictureOf, resolveAudioSource, resolvePictureSource, secondVoiceOwner, voiceOf, voicesOfOwner } from '../../services/db';
 import { VOICE_LANGS, VoiceLang } from '../../types/arBook';
 import { exportContentPack, importContentPack, markPackStickerDeleted, pendingDeletionCount, saveFileToDevice } from '../../services/contentPack';
 import { isUnpublished, lastPublishedAt } from '../../services/cloudPublish';
@@ -203,12 +203,12 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   const [pendingOwnerVoices, setPendingOwnerVoices] = useState<Record<string, PendingFile>>({});
   const [removedOwnerVoices, setRemovedOwnerVoices] = useState<string[]>([]);
   const [playingOwnerVoice, setPlayingOwnerVoice] = useState<string | null>(null);
-  // Picture tracking: picture picked in the form (saved with the sticker), removal, preview and how
-  // well it can be recognised
-  const [pendingPicture, setPendingPicture] = useState<PendingFile | null>(null);
-  const [pictureRemoved, setPictureRemoved] = useState(false);
-  const [picturePreview, setPicturePreview] = useState<string | null>(null);
-  const [pictureQuality, setPictureQuality] = useState<'good' | 'fair' | 'poor' | null>(null);
+  // Picture tracking, per design (a sticker can have two, e.g. two editions of the book): picture
+  // picked in the form (saved with the sticker), removal, preview and how well it can be recognised
+  const [pendingPictures, setPendingPictures] = useState<Partial<Record<PictureSlot, PendingFile>>>({});
+  const [removedPictures, setRemovedPictures] = useState<PictureSlot[]>([]);
+  const [picturePreviews, setPicturePreviews] = useState<Partial<Record<PictureSlot, string>>>({});
+  const [pictureQualities, setPictureQualities] = useState<Partial<Record<PictureSlot, 'good' | 'fair' | 'poor'>>>({});
 
   const filteredTargets = targets.filter(
     (t) =>
@@ -229,8 +229,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     setRemovedVoices([]);
     setPendingOwnerVoices({});
     setRemovedOwnerVoices([]);
-    setPendingPicture(null);
-    setPictureRemoved(false);
+    setPendingPictures({});
+    setRemovedPictures([]);
     setFormError(null);
     soundService.stopAudio();
     setPlayingVoice(null);
@@ -660,51 +660,62 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
     }
   };
 
-  // Preview + recognition quality of the form's picture (picked now, or stored with the sticker)
+  // Preview + recognition quality of the form's pictures (picked now, or stored with the sticker)
   const editingId = editingTarget?.id;
-  const hasPicture = !!editingTarget?.picture;
+  const pictureState = editingTarget ? PICTURE_SLOTS.map((slot) => !!pictureOf(editingTarget, slot)).join() : '';
   useEffect(() => {
-    setPicturePreview(null);
-    setPictureQuality(null);
-    if (!editingId || !hasPicture || !editingTarget) return;
+    setPicturePreviews({});
+    setPictureQualities({});
+    if (!editingId || !editingTarget) return;
     let cancelled = false;
-    let url: string | null = null;
-    (async () => {
-      const src = pendingPicture?.data ?? (await resolvePictureSource(editingTarget));
-      if (!src || cancelled) return;
-      const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src instanceof Blob ? src : new Blob([src]);
-      if (cancelled) return;
-      url = URL.createObjectURL(blob);
-      setPicturePreview(url);
-      setPictureQuality(await pictureQualityOf(blob));
-    })().catch(() => undefined);
+    const urls: string[] = [];
+    for (const slot of PICTURE_SLOTS) {
+      if (!pictureOf(editingTarget, slot)) continue;
+      (async () => {
+        const src = pendingPictures[slot]?.data ?? (await resolvePictureSource(editingTarget, slot));
+        if (!src || cancelled) return;
+        const blob = typeof src === 'string' ? await (await fetch(src)).blob() : src instanceof Blob ? src : new Blob([src]);
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        urls.push(url);
+        setPicturePreviews((prev) => ({ ...prev, [slot]: url }));
+        const quality = await pictureQualityOf(blob);
+        if (!cancelled) setPictureQualities((prev) => ({ ...prev, [slot]: quality }));
+      })().catch(() => undefined);
+    }
     return () => {
       cancelled = true;
-      if (url) URL.revokeObjectURL(url);
+      urls.forEach((u) => URL.revokeObjectURL(u));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [editingId, hasPicture, pendingPicture]);
+  }, [editingId, pictureState, pendingPictures]);
 
-  const handlePictureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const pictureField = (slot: PictureSlot) => (slot === 1 ? 'picture' : 'picture2');
+
+  const handlePictureUpload = async (slot: PictureSlot, e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file || !editingTarget) return;
     try {
       const data = await shrinkPicture(file);
       const name = `${file.name.replace(/\.[^/.]+$/, '') || 'gambar'}.jpg`;
-      setPendingPicture({ data, name });
-      setPictureRemoved(false);
-      setEditingTarget({ ...editingTarget, picture: { name } });
+      setPendingPictures((prev) => ({ ...prev, [slot]: { data, name } }));
+      setRemovedPictures((prev) => prev.filter((x) => x !== slot));
+      setEditingTarget({ ...editingTarget, [pictureField(slot)]: { name } });
     } catch {
       setFormError('Gambar tidak bisa dibaca. Gunakan file JPG atau PNG.');
     }
   };
 
-  const handlePictureRemove = () => {
+  const handlePictureRemove = (slot: PictureSlot) => {
     if (!editingTarget) return;
-    setPendingPicture(null);
-    setPictureRemoved(true);
-    setEditingTarget({ ...editingTarget, picture: undefined });
+    setPendingPictures((prev) => {
+      const next = { ...prev };
+      delete next[slot];
+      return next;
+    });
+    setRemovedPictures((prev) => [...prev.filter((x) => x !== slot), slot]);
+    setEditingTarget({ ...editingTarget, [pictureField(slot)]: undefined });
   };
 
   const handleSave = async () => {
@@ -759,8 +770,11 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         .filter(([owner]) => liveOwners.has(owner))
         .map(([owner, lang]) => audioKey(owner, lang));
       if (removedKeys.length > 0) await ARDatabase.deleteAssetKeys(removedKeys);
-      if (pendingPicture) await ARDatabase.saveAssetBlob(pictureKey(editingTarget.id), pendingPicture.data, pendingPicture.name);
-      else if (pictureRemoved) await ARDatabase.deleteAssetKeys([pictureKey(editingTarget.id)]);
+      for (const slot of PICTURE_SLOTS) {
+        const f = pendingPictures[slot];
+        if (f) await ARDatabase.saveAssetBlob(pictureKey(editingTarget.id, slot), f.data, f.name);
+        else if (removedPictures.includes(slot)) await ARDatabase.deleteAssetKeys([pictureKey(editingTarget.id, slot)]);
+      }
 
       await ARDatabase.saveTarget({
         ...editingTarget,
@@ -968,10 +982,10 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                         ))}
                       </span>
                     )}
-                    {t.picture && (
+                    {(t.picture || t.picture2) && (
                       <span className="flex items-center gap-1 text-fuchsia-300 bg-fuchsia-500/10 px-2 py-0.5 rounded-md border border-fuchsia-500/20">
                         <ImageIcon className="w-3 h-3" />
-                        QR + Gambar
+                        {t.picture && t.picture2 ? 'QR + 2 Gambar' : 'QR + Gambar'}
                       </span>
                     )}
                   </div>
@@ -1370,52 +1384,66 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                 <p className="text-[10px] text-slate-400 leading-relaxed">
                   Selain QR <b className="text-slate-200">{editingTarget.qrCode || '-'}</b>, model juga muncul saat kamera diarahkan
                   ke gambar ini (misalnya halaman buku atau ilustrasinya). QR tetap berfungsi. Unggah gambar persis seperti yang
-                  dicetak; gambar yang ramai detail &amp; kontras paling mudah dikenali.
+                  dicetak; gambar yang ramai detail &amp; kontras paling mudah dikenali. Punya dua versi buku dengan desain
+                  berbeda? Isi juga Desain 2: kedua gambar sama-sama memunculkan model ini.
                 </p>
-                <div className="flex items-center gap-3">
-                  {picturePreview ? (
-                    <img src={picturePreview} alt="Gambar pemicu" className="w-20 h-20 object-contain rounded-xl bg-black/40 border border-white/10 shrink-0" />
-                  ) : (
-                    <div className="w-20 h-20 rounded-xl bg-black/40 border border-dashed border-white/15 flex items-center justify-center text-slate-600 shrink-0">
-                      <ImageIcon className="w-6 h-6" />
-                    </div>
-                  )}
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex items-center gap-1.5">
-                      <label className="cursor-pointer px-2.5 py-1 bg-fuchsia-600 hover:bg-fuchsia-500 text-white rounded-lg text-[11px] font-semibold">
-                        {editingTarget.picture ? 'Ganti Gambar' : 'Pilih Gambar'}
-                        <input type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp" onChange={handlePictureUpload} className="hidden" />
-                      </label>
-                      {editingTarget.picture && (
-                        <button
-                          type="button"
-                          onClick={() => askDeletePassword('Hapus gambar pemicu?', handlePictureRemove)}
-                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-slate-400 hover:text-rose-400"
-                          title="Hapus gambar"
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
+                {PICTURE_SLOTS.map((slot) => {
+                  const pic = pictureOf(editingTarget, slot);
+                  const preview = picturePreviews[slot];
+                  const quality = pictureQualities[slot];
+                  return (
+                    <div key={slot} className="flex items-center gap-3">
+                      {preview ? (
+                        <img src={preview} alt={`Gambar pemicu ${slot}`} className="w-20 h-20 object-contain rounded-xl bg-black/40 border border-white/10 shrink-0" />
+                      ) : (
+                        <div className="w-20 h-20 rounded-xl bg-black/40 border border-dashed border-white/15 flex items-center justify-center text-slate-600 shrink-0">
+                          <ImageIcon className="w-6 h-6" />
+                        </div>
                       )}
+                      <div className="min-w-0 space-y-1.5">
+                        <p className="text-[10px] font-bold text-fuchsia-200">{slot === 1 ? 'Desain 1' : 'Desain 2 (versi buku lain, opsional)'}</p>
+                        <div className="flex items-center gap-1.5">
+                          <label className="cursor-pointer px-2.5 py-1 bg-fuchsia-600 hover:bg-fuchsia-500 text-white rounded-lg text-[11px] font-semibold">
+                            {pic ? 'Ganti Gambar' : 'Pilih Gambar'}
+                            <input
+                              type="file"
+                              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                              onChange={(e) => handlePictureUpload(slot, e)}
+                              className="hidden"
+                            />
+                          </label>
+                          {pic && (
+                            <button
+                              type="button"
+                              onClick={() => askDeletePassword(`Hapus gambar pemicu desain ${slot}?`, () => handlePictureRemove(slot))}
+                              className="p-1.5 rounded-lg bg-slate-800 hover:bg-rose-900/40 text-slate-400 hover:text-rose-400"
+                              title="Hapus gambar"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-slate-300 truncate">
+                          {pic ? pic.name : slot === 1 ? 'Belum ada gambar (hanya QR)' : 'Belum ada desain kedua'}
+                          {pendingPictures[slot] ? ' (belum disimpan)' : ''}
+                        </p>
+                        {quality && (
+                          <p
+                            className={`text-[10px] font-semibold ${
+                              quality === 'good' ? 'text-emerald-400' : quality === 'fair' ? 'text-amber-300' : 'text-rose-400'
+                            }`}
+                          >
+                            {quality === 'good'
+                              ? 'Mudah dikenali kamera ✓'
+                              : quality === 'fair'
+                                ? 'Cukup dikenali. Gambar dengan lebih banyak detail lebih cepat terdeteksi.'
+                                : 'Sulit dikenali: gambar terlalu polos. Pakai gambar dengan lebih banyak detail/kontras.'}
+                          </p>
+                        )}
+                      </div>
                     </div>
-                    <p className="text-[11px] text-slate-300 truncate">
-                      {editingTarget.picture ? editingTarget.picture.name : 'Belum ada gambar (hanya QR)'}
-                      {pendingPicture ? ' (belum disimpan)' : ''}
-                    </p>
-                    {pictureQuality && (
-                      <p
-                        className={`text-[10px] font-semibold ${
-                          pictureQuality === 'good' ? 'text-emerald-400' : pictureQuality === 'fair' ? 'text-amber-300' : 'text-rose-400'
-                        }`}
-                      >
-                        {pictureQuality === 'good'
-                          ? 'Mudah dikenali kamera ✓'
-                          : pictureQuality === 'fair'
-                            ? 'Cukup dikenali. Gambar dengan lebih banyak detail lebih cepat terdeteksi.'
-                            : 'Sulit dikenali: gambar terlalu polos. Pakai gambar dengan lebih banyak detail/kontras.'}
-                      </p>
-                    )}
-                  </div>
-                </div>
+                  );
+                })}
               </div>
             </div>
 

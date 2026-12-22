@@ -3,7 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { isLowEndDevice } from './platform';
+import { isLowEndDevice, isMemoryConstrained } from './platform';
 
 export interface LoadedGLBResult {
   scene: THREE.Group;
@@ -45,7 +45,7 @@ export async function loadGlbModel(source: string | ArrayBuffer | Blob): Promise
 // Largest texture side kept for the AR view. A character covers only part of the phone screen, so
 // bigger textures cost GPU memory (and upload stutter) without visible detail.
 const LOW_END = isLowEndDevice();
-const AR_MAX_TEXTURE = LOW_END ? 1024 : 2048;
+const AR_MAX_TEXTURE = isMemoryConstrained() ? 1024 : 2048;
 // Normal / roughness / metalness / occlusion maps only shape the fine shading: at half the size of
 // the colour maps the difference is not visible on a phone, and a typical scene (2 × colour + normal
 // + roughness at 2048) needs ~78 MB of GPU memory instead of ~128 MB.

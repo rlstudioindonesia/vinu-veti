@@ -12,7 +12,7 @@
  */
 import type { Zippable } from 'fflate';
 import { ARQRTarget, VOICE_LANGS, VoiceFile, VoiceLang } from '../types/arBook';
-import { ARDatabase, arrayBufferToBase64, audioKey, getModelEntries, pictureKey, resolveAudioSource, resolveModelSource, resolvePictureSource, voiceOf, ownerVoiceOf, secondVoiceOwner, voiceOwners, voicesOfOwner } from './db';
+import { ARDatabase, arrayBufferToBase64, audioKey, getModelEntries, PICTURE_SLOTS, PictureSlot, pictureKey, pictureOf, resolveAudioSource, resolveModelSource, resolvePictureSource, voiceOf, ownerVoiceOf, secondVoiceOwner, voiceOwners, voicesOfOwner } from './db';
 import { CHUNK_SIZE, currentContentUrl, partCount, REMOTE_CONTENT_BASE, sha256Hex } from './cloudConfig';
 
 export interface PackFile {
@@ -42,6 +42,8 @@ export interface PackTarget {
   voices2?: PackVoices;
   // Picture that shows the model too (picture tracking)
   picture?: PackFile & { name?: string };
+  // Second design of the picture (e.g. another edition of the book)
+  picture2?: PackFile & { name?: string };
   // Legacy single voice (= Indonesian), still written for older app versions
   audio?: string;
   audioSha?: string;
@@ -338,6 +340,7 @@ function sameFiles(a: ARQRTarget, b: ARQRTarget): boolean {
         .slice(1)
         .map((o) => VOICE_LANGS.map((l) => [voicesOfOwner(t, o)?.[l]?.url, voicesOfOwner(t, o)?.[l]?.sha, voicesOfOwner(t, o)?.[l]?.size])),
       [t.picture?.url, t.picture?.sha, t.picture?.size],
+      [t.picture2?.url, t.picture2?.sha, t.picture2?.size],
     ]);
   return files(a) === files(b);
 }
@@ -436,17 +439,17 @@ function audioJob(target: ARQRTarget, lang: VoiceLang, owner: string = target.id
   return { key: audioKey(owner, lang), id: owner, kind: 'audio', lang, url: voice.url, sha: voice.sha, size: voice.size, name: voice.name || 'audio' };
 }
 
-function pictureJob(target: ARQRTarget): MirrorJob | null {
-  const pic = target.picture;
+function pictureJob(target: ARQRTarget, slot: PictureSlot): MirrorJob | null {
+  const pic = pictureOf(target, slot);
   if (!pic || !isOnlineUrl(pic.url)) return null;
-  const key = pictureKey(target.id);
+  const key = pictureKey(target.id, slot);
   return { key, id: key, kind: 'model', url: pic.url, sha: pic.sha, size: pic.size, name: pic.name || 'picture.jpg' };
 }
 
 /** Picture source for picture tracking (see resolveForAR): a picture seen once also works offline. */
-export async function resolvePictureForAR(target: ARQRTarget): Promise<Blob | ArrayBuffer | string | null> {
-  const job = pictureJob(target);
-  if (!job) return resolvePictureSource(target);
+export async function resolvePictureForAR(target: ARQRTarget, slot: PictureSlot = 1): Promise<Blob | ArrayBuffer | string | null> {
+  const job = pictureJob(target, slot);
+  if (!job) return resolvePictureSource(target, slot);
   return resolveForAR(
     job,
     () => ARDatabase.getAssetBlob(job.id),
@@ -537,6 +540,9 @@ function toTarget(p: PackTarget, base: string, createdAt: number): ARQRTarget {
     picture: p.picture?.file
       ? { name: p.picture.name || 'picture.jpg', url: new URL(p.picture.file, base).href, sha: p.picture.sha, size: p.picture.size }
       : undefined,
+    picture2: p.picture2?.file
+      ? { name: p.picture2.name || 'picture2.jpg', url: new URL(p.picture2.file, base).href, sha: p.picture2.sha, size: p.picture2.size }
+      : undefined,
     source: 'pack',
     createdAt,
     updatedAt: p.updatedAt,
@@ -572,9 +578,12 @@ function mirrorJobs(p: PackTarget, t: ARQRTarget): MirrorJob[] {
       if (url) jobs.push({ key: audioKey(owner, lang), id: owner, kind: 'audio', lang, url, sha: pv[lang]?.sha, size: pv[lang]?.size, name: pv[lang]?.name || 'audio' });
     });
   }
-  if (t.picture?.url) {
-    const key = pictureKey(t.id);
-    jobs.push({ key, id: key, kind: 'model', url: t.picture.url, sha: p.picture?.sha, size: p.picture?.size, name: p.picture?.name || 'picture.jpg' });
+  for (const slot of PICTURE_SLOTS) {
+    const url = pictureOf(t, slot)?.url;
+    const pp = slot === 1 ? p.picture : p.picture2;
+    if (!url) continue;
+    const key = pictureKey(t.id, slot);
+    jobs.push({ key, id: key, kind: 'model', url, sha: pp?.sha, size: pp?.size, name: pp?.name || 'picture.jpg' });
   }
   return jobs;
 }
@@ -657,6 +666,7 @@ export async function syncContentPack(
     Object.values(packVoices(bt)).forEach((v) => add(v?.file, v?.sha));
     extraPackVoices(bt).forEach(({ voices }) => Object.values(voices).forEach((v) => add(v?.file, v?.sha)));
     add(bt.picture?.file, bt.picture?.sha);
+    add(bt.picture2?.file, bt.picture2?.sha);
   }
   let changed = false;
   const queue: MirrorJob[] = [];
@@ -691,6 +701,7 @@ export async function syncContentPack(
           }
         }
         if (target.picture) target.picture.url = fromApk(target.picture.url, p.picture?.sha);
+        if (target.picture2) target.picture2.url = fromApk(target.picture2.url, p.picture2?.sha);
       }
       const stale: MirrorJob[] = [];
       for (const job of mirrorJobs(p, target)) {
@@ -710,7 +721,7 @@ export async function syncContentPack(
     } else {
       if (local && local.updatedAt === p.updatedAt) continue;
       // Bundled files live in the APK; drop mirrored copies so the bundled ones are used
-      await ARDatabase.deleteStoredFiles([...getModelEntries(target).map((e) => e.id), pictureKey(target.id)]);
+      await ARDatabase.deleteStoredFiles([...getModelEntries(target).map((e) => e.id), pictureKey(target.id), pictureKey(target.id, 2)]);
     }
     await ARDatabase.saveTarget(target, true);
     changed = true;
@@ -790,6 +801,7 @@ async function toBytes(src: Blob | ArrayBuffer | string | null): Promise<Uint8Ar
 export interface CollectedFile {
   role: 'model' | 'asset' | 'audio' | 'picture';
   assetIndex?: number;
+  pictureSlot?: PictureSlot;
   lang?: VoiceLang;
   bytes: Uint8Array;
   sha: string;
@@ -829,10 +841,10 @@ export async function buildManifest(
       updatedAt: t.updatedAt,
       assets: [],
     };
-    const take = async (src: Blob | ArrayBuffer | string | null, role: CollectedFile['role'], ext: string, assetIndex?: number, lang?: VoiceLang, owner?: string) => {
+    const take = async (src: Blob | ArrayBuffer | string | null, role: CollectedFile['role'], ext: string, assetIndex?: number, lang?: VoiceLang, owner?: string, pictureSlot?: PictureSlot) => {
       const bytes = await toBytes(src);
       if (!bytes) return null;
-      const f: CollectedFile = { role, assetIndex, lang, bytes, sha: await sha256Hex(bytes), ext, owner };
+      const f: CollectedFile = { role, assetIndex, lang, bytes, sha: await sha256Hex(bytes), ext, owner, pictureSlot };
       const path = pathFor(t, f);
       if (onFile) await onFile(t, f, path);
       return { f, path };
@@ -897,12 +909,14 @@ export async function buildManifest(
       const v = await ownerVoices(a.id);
       if (v) a.voices = v;
     }
-    if (t.picture) {
-      const ref = online(t, t.picture.url, t.picture.sha, t.picture.size);
+    for (const slot of PICTURE_SLOTS) {
+      const pic = pictureOf(t, slot);
+      if (!pic) continue;
+      const ref = online(t, pic.url, pic.sha, pic.size);
       const r = ref
         ? { path: ref.file, f: { sha: ref.sha, bytes: { byteLength: ref.size } } }
-        : await take(await resolvePictureSource(t), 'picture', extOf(t.picture.name, 'jpg'));
-      if (r) p.picture = { file: r.path, sha: r.f.sha, size: r.f.bytes.byteLength, name: t.picture.name };
+        : await take(await resolvePictureSource(t, slot), 'picture', extOf(pic.name, 'jpg'), undefined, undefined, undefined, slot);
+      if (r) p[slot === 1 ? 'picture' : 'picture2'] = { file: r.path, sha: r.f.sha, size: r.f.bytes.byteLength, name: pic.name };
     }
     packTargets.push(p);
   }
@@ -920,7 +934,7 @@ export async function exportContentPack(targets: ARQRTarget[]): Promise<Blob> {
       f.role === 'audio'
         ? `audio/${f.owner ?? t.id}_${f.lang ?? 'id'}.${f.ext}`
         : f.role === 'picture'
-          ? `pictures/${t.id}.${f.ext}`
+          ? `pictures/${t.id}${f.pictureSlot === 2 ? '_2' : ''}.${f.ext}`
           : `models/${f.role === 'asset' ? t.assets![f.assetIndex!].id : t.id}.glb`,
     async (_t, f, path) => {
       files[path] = [f.bytes, { level: 0 }];
@@ -950,6 +964,7 @@ export async function importContentPack(file: Blob): Promise<number> {
       voices2: undefined,
       assets: [],
       picture: undefined,
+      picture2: undefined,
       source: 'local',
     };
     // A voice of any owner (main, 2nd voice, extra animation) from the ZIP into this device's storage
@@ -978,10 +993,13 @@ export async function importContentPack(file: Blob): Promise<number> {
       await ARDatabase.saveAudioBlob(p.id, copy(data), f.name || 'audio', undefined, lang);
       target.voices![lang] = { name: f.name || 'audio' };
     }
-    const pic = p.picture?.file && entries[prefix + p.picture.file];
-    if (pic) {
-      await ARDatabase.saveAssetBlob(pictureKey(p.id), copy(pic), p.picture!.name || 'picture.jpg');
-      target.picture = { name: p.picture!.name || 'picture.jpg' };
+    for (const slot of PICTURE_SLOTS) {
+      const pp = slot === 1 ? p.picture : p.picture2;
+      const pic = pp?.file && entries[prefix + pp.file];
+      if (!pic) continue;
+      const name = pp!.name || 'picture.jpg';
+      await ARDatabase.saveAssetBlob(pictureKey(p.id, slot), copy(pic), name);
+      target[slot === 1 ? 'picture' : 'picture2'] = { name };
     }
     await ARDatabase.saveTarget(target);
     count++;

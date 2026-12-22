@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, useMemo, lazy, Suspense } from 'react';
 import { ARQRTarget } from './types/arBook';
-import { ARDatabase, ownerVoiceOf, secondVoiceOwner, voiceOwners } from './services/db';
+import { ARDatabase, ownerVoiceOf, PICTURE_SLOTS, pictureOf, secondVoiceOwner, voiceOwners } from './services/db';
 import { resolveAudioForAR, resolvePictureForAR, syncContentPack } from './services/contentPack';
 import { imageDetector } from './services/imageDetector';
 import { getCloudUser } from './services/cloudPublish';
@@ -231,20 +231,21 @@ export default function App() {
   useEffect(() => {
     if (currentView === 'ar') picturesStartedRef.current = true;
     if (!picturesStartedRef.current) return;
+    // Each picture design of a sticker (up to two, e.g. two editions of the book) shows its model
     imageDetector.setPictures(
-      targets
-        .filter((t) => t.picture)
-        .map((t) => ({
+      targets.flatMap((t) =>
+        PICTURE_SLOTS.filter((slot) => pictureOf(t, slot)).map((slot) => ({
           code: t.qrCode,
-          key: `${t.id}|${t.picture!.sha ?? ''}|${t.updatedAt}`,
+          key: `${t.id}|${slot}|${pictureOf(t, slot)!.sha ?? ''}|${t.updatedAt}`,
           load: async () => {
-            const src = await resolvePictureForAR(t);
+            const src = await resolvePictureForAR(t, slot);
             if (!src) return null;
             if (src instanceof Blob) return src;
             if (typeof src === 'string') return (await fetch(src)).blob();
             return new Blob([src]);
           },
         }))
+      )
     );
   }, [targets, currentView]);
 

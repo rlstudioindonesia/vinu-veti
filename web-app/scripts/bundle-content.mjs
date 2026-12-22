@@ -89,6 +89,7 @@ async function main() {
     addVoices(t.voices);
     addVoices(t.voices2); // the main animation's 2nd voice
     if (t.picture?.file) out.set(t.picture.file, { sha: t.picture.sha, size: t.picture.size });
+    if (t.picture2?.file) out.set(t.picture2.file, { sha: t.picture2.sha, size: t.picture2.size });
     if (t.audio && !out.has(t.audio)) out.set(t.audio, { sha: t.audioSha, size: t.audioSize });
     return out;
   };

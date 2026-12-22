@@ -42,6 +42,9 @@ export interface ARQRTarget {
   // Picture (e.g. the book page) that shows the model too, next to the QR sticker (.jpg/.png).
   // The file itself is stored locally under pictureKey(id).
   picture?: VoiceFile;
+  // Second design of the same picture (e.g. another edition of the book): either one shows the model.
+  // Stored locally under pictureKey(id, 2).
+  picture2?: VoiceFile;
   // Legacy single voice (from before languages): treated as the Indonesian voice
   hasCustomAudio?: boolean;
   customAudioName?: string;

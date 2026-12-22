@@ -1,6 +1,7 @@
 import type { ZxingQr } from './zxingQr';
 import { applyHomography, homography, Point2 } from '../utils/qrPose';
 import { cameraLight } from './cameraLight';
+import { isIOS } from '../utils/platform';
 
 export interface QRAnchor {
   x: number; // Video pixel X (top-left of QR bounding box)
@@ -32,10 +33,13 @@ type NativeDetectorCtor = {
   getSupportedFormats?: () => Promise<string[]>;
 };
 
+// iPhone/iPad have no built-in QR detector: ZXing decodes on the main thread there, so it gets
+// smaller frames (and no full-resolution retries) to keep the camera view and the character smooth
+const IOS = isIOS();
 // Max width of the frame we analyse. Smaller = faster scanning on low-end phones.
-const SCAN_WIDTH = 960;
+const SCAN_WIDTH = IOS ? 720 : 960;
 // Max width of the cropped area around the QR while tracking
-const ROI_SCAN_WIDTH = 560;
+const ROI_SCAN_WIDTH = IOS ? 440 : 560;
 // Average brightness (0-255) below which the picture counts as dark: the torch button is offered and
 // frames are contrast-stretched before decoding
 const DARK_LEVEL = 70;
@@ -43,31 +47,6 @@ const BRIGHTNESS_EVERY_MS = 400;
 // In the dark, ZXing helps the native detector at most this often (it runs on the main thread)
 const DARK_ASSIST_EVERY_MS = 250;
 
-/**
- * Stretches the brightness range of a dark / low-contrast frame to the full 0-255 (ignoring the
- * darkest and brightest 1 %), with a gamma lift for shadows: the QR's black and white modules
- * become clearly separable again for the binarizer.
- */
-function enhanceContrast(ctx: CanvasRenderingContext2D, w: number, h: number) {
-  const img = ctx.getImageData(0, 0, w, h);
-  const d = img.data;
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < d.length; i += 16) hist[(d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8]++;
-  const total = d.length / 16;
-  let lo = 0;
-  let hi = 255;
-  for (let acc = 0; lo < 255 && (acc += hist[lo]) < total * 0.01; lo++);
-  for (let acc = 0; hi > 0 && (acc += hist[hi]) < total * 0.01; hi--);
-  if (hi - lo < 8) return;
-  const lut = new Uint8ClampedArray(256);
-  for (let v = 0; v < 256; v++) lut[v] = 255 * Math.pow(Math.min(1, Math.max(0, (v - lo) / (hi - lo))), 0.7);
-  for (let i = 0; i < d.length; i += 4) {
-    d[i] = lut[d[i]];
-    d[i + 1] = lut[d[i + 1]];
-    d[i + 2] = lut[d[i + 2]];
-  }
-  ctx.putImageData(img, 0, 0);
-}
 
 /**
  * Camera + QR scanner.
@@ -127,9 +106,14 @@ function qrCornersFromZxing(pts: Array<{ x: number; y: number; moduleSize: numbe
 
 export class BarcodeScannerService {
   private currentStream: MediaStream | null = null;
-  // ZXing's QR reader, loaded on demand (see zxingQr.ts)
-  private zxing: ((canvas: HTMLCanvasElement) => ZxingQr | null) | null = null;
+  // ZXing's QR reader, loaded on demand (see zxingQr.ts): in a Web Worker when possible, so decoding
+  // never holds up drawing; on this thread only when no worker can be started
+  private zxing: ((rgba: Uint8ClampedArray, w: number, h: number, dark: boolean) => ZxingQr | null) | null = null;
   private zxingLoading: Promise<void> | null = null;
+  private decodeWorker: Worker | null = null;
+  private workerFailed = false;
+  private nextDecodeId = 1;
+  private pendingDecodes = new Map<number, (r: ZxingQr | null) => void>();
   private canvas: HTMLCanvasElement | null = null;
   private nativeDetector: NativeDetector | null | undefined = undefined;
   private lastRegion: { x: number; y: number; w: number; h: number; t: number } | null = null;
@@ -285,12 +269,55 @@ export class BarcodeScannerService {
     }
   }
 
-  /** Starts loading ZXing (once); frames are skipped by ZXing until it is ready. */
+  private ensureDecodeWorker(): Worker | null {
+    if (this.decodeWorker || this.workerFailed) return this.decodeWorker;
+    try {
+      const w = new Worker(new URL('./zxingQr.worker.ts', import.meta.url), { type: 'module' });
+      w.onmessage = (e) => {
+        const { id, result } = e.data as { id: number; result: ZxingQr | null };
+        this.pendingDecodes.get(id)?.(result);
+        this.pendingDecodes.delete(id);
+      };
+      w.onerror = () => {
+        // Worker unavailable (e.g. very old browser): decode on this thread from now on
+        this.workerFailed = true;
+        w.terminate();
+        this.decodeWorker = null;
+        this.pendingDecodes.forEach((done) => done(null));
+        this.pendingDecodes.clear();
+        this.loadZxing();
+      };
+      this.decodeWorker = w;
+    } catch {
+      this.workerFailed = true;
+    }
+    return this.decodeWorker;
+  }
+
+  /** Decodes RGBA pixels in the worker (transferred, not copied) or, without one, on this thread. */
+  private async decodePixels(img: ImageData, dark: boolean): Promise<ZxingQr | null> {
+    const worker = this.ensureDecodeWorker();
+    if (worker) {
+      const id = this.nextDecodeId++;
+      return new Promise((resolve) => {
+        this.pendingDecodes.set(id, resolve);
+        // A worker that never answers must not stop scanning for good
+        window.setTimeout(() => {
+          if (this.pendingDecodes.delete(id)) resolve(null);
+        }, 2000);
+        worker.postMessage({ id, rgba: img.data.buffer, w: img.width, h: img.height, dark }, [img.data.buffer]);
+      });
+    }
+    if (!this.loadZxing()) return null;
+    return this.zxing!(img.data, img.width, img.height, dark);
+  }
+
+  /** Starts loading ZXing on this thread (once, only without a worker); frames are skipped until it is ready. */
   private loadZxing(): boolean {
     if (this.zxing) return true;
     this.zxingLoading ??= import('./zxingQr')
       .then((m) => {
-        this.zxing = m.decodeQr;
+        this.zxing = (rgba, w, h, dark) => m.decodeGray(m.toGray(rgba, w, h, dark), w, h);
       })
       .catch(() => {
         this.zxingLoading = null; // retried on a later frame (e.g. chunk briefly unavailable)
@@ -312,8 +339,8 @@ export class BarcodeScannerService {
         this.nativeDetector = null;
       }
     }
-    // No built-in detector: ZXing reads every frame, start loading it now
-    if (!this.nativeDetector) this.loadZxing();
+    // No built-in detector: ZXing reads every frame, start its worker now
+    if (!this.nativeDetector) this.ensureDecodeWorker();
     return this.nativeDetector;
   }
 
@@ -368,8 +395,6 @@ export class BarcodeScannerService {
         this.nativeDetector = null;
       }
     }
-    const decode = this.loadZxing() ? this.zxing! : null;
-    if (!decode) return null;
 
     // 2. ZXing on a canvas copy of the frame. While tracking, only the area around the last known QR
     //    position is decoded: a much smaller image, so scans are faster and the model follows closely.
@@ -396,13 +421,11 @@ export class BarcodeScannerService {
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) return null;
     ctx.drawImage(videoElement, src.x, src.y, src.w, src.h, 0, 0, cW, cH);
-    if (dark) enhanceContrast(ctx, cW, cH);
-
-    const result = decode(canvas);
+    const result = await this.decodePixels(ctx.getImageData(0, 0, cW, cH), dark);
     if (!result) {
       if (!assisting) {
         this.lastRegion = null; // lost it: scan the whole frame next time
-        this.fullResNext = !this.fullResNext && scale < 1;
+        this.fullResNext = !IOS && !this.fullResNext && scale < 1;
       }
       return null; // No QR in this frame
     }
