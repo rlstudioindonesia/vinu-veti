@@ -77,10 +77,6 @@ Batas upload Supabase gratis adalah 50 MB per file. Aplikasi menanganinya otomat
    - Tekstur transparan (rambut, daun, dll.) tidak pernah dikompres ulang agar tepinya tidak menghitam.
    - Geometri dikuantisasi dengan presisi tinggi (posisi 16 bit, normal & UV 14 bit) lalu Meshopt.
      Animasi hanya dibuang keyframe yang benar-benar berlebih (selisih < 0,0001).
-   - Model dengan lebih dari 250 ribu segitiga disederhanakan (penyebab utama AR tersendat di HP), hanya di
-     tempat yang perubahannya kurang dari kira-kira satu piksel di layar. Bisa dimatikan lewat centang
-     "Ringankan bentuk model yang sangat detail". Model yang sudah telanjur dipublikasikan bisa diperbarui
-     dengan `web-app/scripts/optimize-content.mjs`.
    - Uji pada 11 model contoh Khronos: render sebelum vs sesudah SSIM ≥ 0,99 (umumnya 0,998), tidak
      terlihat bedanya oleh mata. Ukuran turun 1,1–4× (lebih besar lagi untuk tekstur 4096 px).
 2. **File yang masih > 45 MB dipecah** menjadi beberapa bagian saat publikasi, lalu disatukan kembali
